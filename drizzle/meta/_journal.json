@@ -190,6 +190,27 @@
       "when": 1795779861542,
       "tag": "0026_pennies",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1795856131265,
+      "tag": "0027_offers_and_art",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795857722508,
+      "tag": "0028_push_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1795861317347,
+      "tag": "0029_creative_investor",
+      "breakpoints": true
     }
   ]
 }

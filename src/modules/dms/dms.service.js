@@ -2,6 +2,7 @@ const db = require('../../db');
 const ApiError = require('../../utils/ApiError');
 const env = require('../../config/env');
 const pennies = require('../pennies/pennies.service');
+const push = require('../push/push.service');
 const { publicName } = require('../artwork/artwork.service');
 
 /**
@@ -125,6 +126,12 @@ async function request(user, { userId, text }) {
     if (!made) throw ApiError.conflict('REQUEST_PENDING', 'A request between you is already waiting.');
     return made;
   });
+  push.notify(userId, {
+    category: 'messages',
+    title: `${publicName(user.name)} sent you a message request`,
+    body: text.length > 120 ? `${text.slice(0, 117)}…` : text,
+    data: { screen: 'Conversation', params: { threadId: created.thread.id, name: publicName(user.name) } },
+  });
   return { thread: toPublicThread(await ownThread(user, created.thread.id), user.id) };
 }
 
@@ -132,6 +139,14 @@ async function request(user, { userId, text }) {
 async function answer(user, id, accept) {
   const updated = await db.dms.answerRequest(user.id, id, accept ? 'accepted' : 'declined');
   if (!updated) throw ApiError.notFound('REQUEST_NOT_FOUND', 'Request not found.');
+  if (accept && updated.requestedBy) {
+    push.notify(updated.requestedBy, {
+      category: 'messages',
+      title: `${publicName(user.name)} accepted your message request`,
+      body: 'You can talk freely now.',
+      data: { screen: 'Conversation', params: { threadId: id, name: publicName(user.name) } },
+    });
+  }
   return { thread: accept ? toPublicThread(await ownThread(user, id), user.id) : null };
 }
 
@@ -159,6 +174,12 @@ async function send(user, id, { text }) {
   if (state === 'incoming') throw ApiError.conflict('REQUEST_INCOMING', 'Accept the request to reply.');
   await assertNotBlocked(user.id, t.other.id);
   const message = await db.dms.addMessage(t, user.id, text);
+  push.notify(t.other.id, {
+    category: 'messages',
+    title: publicName(user.name),
+    body: text.length > 160 ? `${text.slice(0, 157)}…` : text,
+    data: { screen: 'Conversation', params: { threadId: id, name: publicName(user.name) } },
+  });
   return { message: toPublicMessage(message, user.id) };
 }
 

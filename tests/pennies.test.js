@@ -45,6 +45,9 @@ describe('Papolona pennies', () => {
       ['pack_1000', 1000, 1000],
       ['pack_5500', 5500, 5000],
       ['pack_12000', 12000, 10000],
+      ['pack_24000', 24000, 20000],
+      ['pack_50000', 50000, 40000],
+      ['pack_100000', 100000, 75000],
     ]);
     expect(await history(p)).toEqual([expect.objectContaining({ amount: 1000, reason: 'welcome', balanceAfter: 1000 })]);
   });

@@ -48,6 +48,9 @@ const schema = z.object({
   AVATAR_MAX_MB: z.coerce.number().positive().max(20).default(4),
   // Journal photos go to `${CLOUDINARY_JOURNAL_FOLDER}/<userId>`, so an entry can only attach the user's own uploads.
   CLOUDINARY_JOURNAL_FOLDER: z.string().default('papolona/journal'),
+  // Creators' own artworks (sold as editions) go to `${CLOUDINARY_ART_FOLDER}/<userId>`, at most ART_MAX_MB each.
+  CLOUDINARY_ART_FOLDER: z.string().default('papolona/art'),
+  ART_MAX_MB: z.coerce.number().positive().default(10),
   // The same 4.5 MB Vercel request limit applies there; the app should shrink photos before uploading.
   JOURNAL_PHOTO_MAX_MB: z.coerce.number().positive().max(20).default(8),
 
@@ -107,6 +110,12 @@ const schema = z.object({
   PENNY_PACK_CURRENCY: z.string().length(3).default('EUR'),
   // How often a Collector is reminded (by email) that they can start creating too.
   COLLECTOR_NUDGE_DAYS: z.coerce.number().int().positive().default(30),
+  // Creative Investor: giving at least this much to Papolona within 12 months (in MEMBERSHIP_CURRENCY cents,
+  // real money) makes a member one for CREATIVE_INVESTOR_MONTHS; buying Mark Dolamore original art worth as
+  // much is confirmed by the team, who grant it. Reminded this many days before it ends.
+  CREATIVE_INVESTOR_CENTS: z.coerce.number().int().positive().default(5000000),
+  CREATIVE_INVESTOR_MONTHS: z.coerce.number().int().positive().default(12),
+  CREATIVE_INVESTOR_REMINDER_DAYS: z.coerce.number().int().positive().default(30),
   // Creators and Collectors keep their membership by meeting its terms within each period of this many days,
   // counted from when they chose it; otherwise they return to Explorer. Demo values while no payment
   // method is set up:
@@ -140,6 +149,8 @@ const schema = z.object({
   // The model that refines journal days and asks reflective questions about them.
   // Claude when ANTHROPIC_API_KEY is set; otherwise Ollama; empty OLLAMA_URL too = insights answer 503.
   ANTHROPIC_API_KEY: z.string().optional(),
+  // Expo push notifications: only needed once "enhanced push security" is on for the Expo project.
+  EXPO_ACCESS_TOKEN: z.string().optional(),
   ANTHROPIC_MODEL: z.string().default('claude-haiku-5-5'),
   OLLAMA_URL: z.string().default('http://localhost:11434'),
   OLLAMA_MODEL: z.string().default('beam:cloud'),

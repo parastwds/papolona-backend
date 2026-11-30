@@ -1,11 +1,15 @@
+const crypto = require('crypto');
 const env = require('../../config/env');
 const db = require('../../db');
+const billingService = require('../billing/billing.service');
 const ApiError = require('../../utils/ApiError');
 const logger = require('../../utils/logger');
 const { sendMail } = require('../../utils/mailer');
 const users = require('../users/users.service');
 const series = require('../series/series.service');
 const standing = require('./standing');
+const { isCreativeInvestor, untilFrom } = require('./creativeInvestor');
+const push = require('../push/push.service');
 
 /**
  * Membership, in three steps:
@@ -21,7 +25,8 @@ const standing = require('./standing');
  *   NFT within the last ACTIVE_WINDOW_DAYS. Each conversion opens a new window; there is no upper limit.
  *   Only active members can sell their NFTs on the marketplace. A member whose window closes is no longer
  *   active until they convert again; they keep everything else.
- * Everything is paid in Papolona pennies (see pennies.service).
+ * Everything is paid in Papolona pennies (see pennies.service), except a gift to Papolona, which is real
+ * money (demo payments only for now), like penny packs.
  */
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -41,10 +46,10 @@ const PACKAGES = [
     title: 'Sensitisation Package',
     subtitle: 'Initiation into the Papolona Method',
     includes: [
-      'The meditation stone',
-      'Enigma Prism Triptych (giclée print)',
+      'The Meditation Stone',
+      'Original Enigma Prism art by Mark Dolamore',
       'Initiation materials',
-      'A retreat stay at Château de Puycharnaud',
+      'A retreat séjour at Château de Puycharnaud',
     ],
     priceCents: () => env.PACKAGE_STONE_TRIPTYCH_CENTS,
   },
@@ -173,12 +178,113 @@ async function activeStatus(user, now = new Date()) {
   ]);
   const activeUntil = lastConversionAt ? new Date(lastConversionAt.getTime() + windowMs()) : null;
   return {
-    isActive: user.status === 'member' && Boolean(stone) && Boolean(activeUntil && activeUntil > now),
+    // A Creative Investor can sell whether or not they have the package and a recent conversion.
+    isActive:
+      isCreativeInvestor(user, now) ||
+      (user.status === 'member' && Boolean(stone) && Boolean(activeUntil && activeUntil > now)),
     stoneOrdered: Boolean(stone),
     lastConversionAt,
     activeUntil,
     windowDays: env.ACTIVE_WINDOW_DAYS,
   };
+}
+
+const YEAR_MS = 365 * DAY;
+
+/** Real-money gifts to Papolona in the last 12 months, in MEMBERSHIP_CURRENCY cents. */
+async function donatedThisYear(userId, now = new Date()) {
+  const gifts = await db.payments.paidSince(userId, 'donation', new Date(now.getTime() - YEAR_MS));
+  return gifts.filter((g) => g.currency === env.MEMBERSHIP_CURRENCY).reduce((sum, g) => sum + g.amountCents, 0);
+}
+
+/**
+ * Where the user stands on Creative Investor: { active, until, thresholdCents, donatedCents, currency,
+ * months }. donatedCents is what they gave in the last 12 months, toward the threshold.
+ */
+async function creativeInvestorStatus(user, now = new Date()) {
+  return {
+    active: isCreativeInvestor(user, now),
+    until: user.creativeInvestorUntil ?? null,
+    thresholdCents: env.CREATIVE_INVESTOR_CENTS,
+    donatedCents: await donatedThisYear(user.id, now),
+    currency: env.MEMBERSHIP_CURRENCY,
+    months: env.CREATIVE_INVESTOR_MONTHS,
+  };
+}
+
+const formatDay = (date) => new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' }).format(date);
+
+/**
+ * Makes the user a Creative Investor until `until` (CREATIVE_INVESTOR_MONTHS from now by default), or
+ * longer if they already are until later; they are told by email and push. `reason` is logged. Resolves
+ * to the user as they now are.
+ */
+async function grantCreativeInvestor(user, { until = untilFrom(new Date()), reason = '' } = {}) {
+  const current = user.creativeInvestorUntil ? new Date(user.creativeInvestorUntil) : null;
+  const end = current && current > until ? current : until;
+  await db.users.update(user.id, { creativeInvestorUntil: end, creativeInvestorReminderFor: null });
+  logger.info(`Creative Investor granted to ${user.id} until ${end.toISOString()}${reason ? ` (${reason})` : ''}`);
+  push.notify(user.id, {
+    category: 'membership',
+    title: 'You are a Creative Investor',
+    body: `Everything in Papolona is open to you until ${formatDay(end)}, with priority for collaborations.`,
+    data: { screen: 'Membership' },
+  });
+  await sendMail({
+    to: user.email,
+    subject: 'You are a Papolona Creative Investor',
+    text: [
+      `Hello ${user.name},`,
+      '',
+      `Thank you. You are a Papolona Creative Investor until ${formatDay(end)}.`,
+      '',
+      'Every part of Papolona is open to you: readings at every level, converting and selling NFTs, offering your own art as editions and bidding in the Collectors’ auctions, with no monthly fee and no terms to meet. You also have priority for collaborating with Papolona: propose one from Membership in the app.',
+      '',
+      'Papolona',
+    ].join('\n'),
+  }).catch((err) => logger.error('Creative Investor email failed', err.message));
+  return db.users.findById(user.id);
+}
+
+/** Revokes the status (the team only). Resolves to the user as they now are. */
+async function revokeCreativeInvestor(user) {
+  await db.users.update(user.id, { creativeInvestorUntil: null, creativeInvestorReminderFor: null });
+  return db.users.findById(user.id);
+}
+
+/**
+ * A member's message to the team about Creative Investor: an expression of interest, or (from a Creative
+ * Investor) a priority collaboration proposal, e.g. running the Papolona experiment in their company or
+ * institution. Emailed to the team. Resolves to { sent: true }.
+ */
+async function contactCreativeInvestor(user, { organisation, role = '', message }) {
+  const active = isCreativeInvestor(user);
+  await sendMail({
+    to: retreatInbox(),
+    subject: active
+      ? `PRIORITY collaboration proposal from a Creative Investor: ${organisation}`
+      : `Creative Investor interest: ${organisation}`,
+    text: [
+      active
+        ? 'A Creative Investor proposes a collaboration. They have priority.'
+        : 'A member is interested in becoming a Creative Investor.',
+      '',
+      `Name: ${user.name}`,
+      `Email: ${user.email}`,
+      `Phone: ${user.phone || 'not given'}`,
+      `Organisation: ${organisation}`,
+      `Role: ${role || 'not given'}`,
+      `Membership: ${user.membershipType ?? user.status}${active ? `, Creative Investor until ${formatDay(new Date(user.creativeInvestorUntil))}` : ''}`,
+      '',
+      'Their message:',
+      message,
+      '',
+      active
+        ? 'Reply to them by email.'
+        : `To make them a Creative Investor once their purchase of Mark Dolamore original art is confirmed, grant it (POST /api/v1/admin/creative-investors).`,
+    ].join('\n'),
+  });
+  return { sent: true };
 }
 
 /**
@@ -208,7 +314,12 @@ async function getStatus(signedIn, now = new Date()) {
     // Explorers cannot convert or sell.
     canProfit: isMember && !series.isExplorer(user),
     // 'provisional' until a Creator's first Level 1 conversion, then 'full'; null for other memberships.
-    creatorStage: creatorStage(user),
+    creatorStage: isCreativeInvestor(user, now) ? null : creatorStage(user),
+    // Offering their own art as editions: full Creators and Creative Investors.
+    canOfferArt:
+      isCreativeInvestor(user, now) ||
+      (user.membershipType === 'creator' && Boolean(user.creatorConfirmedAt) && isMember),
+    creativeInvestor: await creativeInvestorStatus(user, now),
     // Collectors are reminded now and then that they can start creating too (Home shows a card).
     creatorInvite: isMember && user.membershipType === 'collector',
     // What a Creator or Collector must do each period to keep their membership, and by when.
@@ -361,18 +472,34 @@ async function payCollectorFee(user) {
 }
 
 const MIN_DONATION_CENTS = 100;
-const MAX_DONATION_CENTS = 1000000;
+// Up to 100,000: enough for a gift that makes the giver a Creative Investor.
+const MAX_DONATION_CENTS = 10000000;
 
 /**
- * A gift of pennies to Papolona from any signed-in user, apprentice or member: it goes to the ecosystem
- * like Papolona's share of sales. Resolves to { payment }.
+ * A gift to Papolona from any signed-in user, apprentice or member, in real money (demo payments only for
+ * now; not pennies): it goes to the ecosystem like Papolona's share of sales. Resolves to { payment }.
  */
 async function donate(user, amountCents) {
   if (!Number.isInteger(amountCents) || amountCents < MIN_DONATION_CENTS || amountCents > MAX_DONATION_CENTS) {
-    throw ApiError.badRequest('INVALID_AMOUNT', 'Choose between 100 and 1,000,000 pennies.');
+    throw ApiError.badRequest('INVALID_AMOUNT', 'Choose an amount between 1 and 100,000.');
   }
-  const { payment } = await db.pennies.pay(user.id, 'donation', amountCents, 'donation');
-  return { payment: toPayment(payment) };
+  if (!env.DEMO_PAYMENTS) throw new ApiError(503, 'PAYMENTS_UNAVAILABLE', 'Payments are not available yet.');
+  const payment = await db.payments.record(user.id, 'donation', {
+    amountCents,
+    currency: env.MEMBERSHIP_CURRENCY,
+    provider: 'demo',
+    providerRef: `demo_${crypto.randomUUID()}`,
+    billing: await billingService.snapshot(user.id),
+  });
+  // Gifts reaching the threshold within 12 months make a member a Creative Investor.
+  let creativeInvestor = false;
+  if (user.status === 'member' && !isCreativeInvestor(user)) {
+    if ((await donatedThisYear(user.id)) >= env.CREATIVE_INVESTOR_CENTS) {
+      await grantCreativeInvestor(user, { reason: 'donations' });
+      creativeInvestor = true;
+    }
+  }
+  return { payment: toPayment(payment), creativeInvestor };
 }
 
 module.exports = {
@@ -380,6 +507,10 @@ module.exports = {
   donate,
   payCollectorFee,
   creatorStage,
+  creativeInvestorStatus,
+  grantCreativeInvestor,
+  revokeCreativeInvestor,
+  contactCreativeInvestor,
   join,
   chooseType,
   activeStatus,

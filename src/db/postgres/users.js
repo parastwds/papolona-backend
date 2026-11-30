@@ -1,4 +1,4 @@
-const { and, eq, ne, inArray, isNull, lt, lte, or, sql } = require('drizzle-orm');
+const { and, eq, ne, gt, inArray, isNull, lt, lte, or, sql } = require('drizzle-orm');
 const { db } = require('./connection');
 const { users: U, userIdentities: I, pennyTransactions: T } = require('./schema');
 const { translateDuplicate, pickColumns } = require('./shared');
@@ -23,6 +23,8 @@ const TOP_LEVEL = {
   dailyBonusAt: 'dailyBonusAt',
   creatorConfirmedAt: 'creatorConfirmedAt',
   collectorNudgedAt: 'collectorNudgedAt',
+  creativeInvestorUntil: 'creativeInvestorUntil',
+  creativeInvestorReminderFor: 'creativeInvestorReminderFor',
   failedLoginAttempts: 'failedLoginAttempts',
   lockUntil: 'lockUntil',
   passwordChangedAt: 'passwordChangedAt',
@@ -37,6 +39,7 @@ const NOTIFICATIONS = {
   productUpdates: 'notifyProductUpdates',
   marketing: 'notifyMarketing',
 };
+const PUSH = { readings: 'pushReadings', messages: 'pushMessages', market: 'pushMarket', membership: 'pushMembership' };
 const SETTINGS = { reminderTime: 'reminderTime', language: 'language' };
 const LEGAL = { termsVersion: 'legalTermsVersion', privacyVersion: 'legalPrivacyVersion', acceptedAt: 'legalAcceptedAt' };
 const NESTED = new Set(['profile', 'settings', 'legal', 'identities']);
@@ -51,6 +54,7 @@ function toColumns(changes) {
     ...(changes.phone !== undefined ? { phoneCountry: countryOfPhone(changes.phone) } : {}),
     ...pickColumns(changes.profile, PROFILE),
     ...pickColumns(changes.settings?.notifications, NOTIFICATIONS),
+    ...pickColumns(changes.settings?.push, PUSH),
     ...pickColumns(changes.settings, SETTINGS),
     ...pickColumns(changes.legal, LEGAL),
   };
@@ -85,6 +89,13 @@ function toUser(row, identities, { secrets }) {
         productUpdates: row.notifyProductUpdates,
         marketing: row.notifyMarketing,
       },
+      // Push notifications by category.
+      push: {
+        readings: row.pushReadings ?? true,
+        messages: row.pushMessages ?? true,
+        market: row.pushMarket ?? true,
+        membership: row.pushMembership ?? true,
+      },
       reminderTime: row.reminderTime,
       language: row.language,
     },
@@ -96,6 +107,8 @@ function toUser(row, identities, { secrets }) {
     dailyBonusAt: row.dailyBonusAt ?? null,
     creatorConfirmedAt: row.creatorConfirmedAt ?? null,
     collectorNudgedAt: row.collectorNudgedAt ?? null,
+    creativeInvestorUntil: row.creativeInvestorUntil ?? null,
+    creativeInvestorReminderFor: row.creativeInvestorReminderFor ?? null,
     passwordChangedAt: row.passwordChangedAt,
     lastLoginAt: row.lastLoginAt,
     deletedAt: row.deletedAt,
@@ -279,6 +292,41 @@ module.exports = {
       .update(U)
       .set({ collectorNudgedAt: now })
       .where(and(eq(U.id, id), or(isNull(U.collectorNudgedAt), lt(U.collectorNudgedAt, since))))
+      .returning({ id: U.id });
+    return rows.length > 0;
+  },
+
+  /**
+   * Creative Investors whose status ends between `now` and `before` and who have not been reminded of
+   * that end yet.
+   */
+  async creativeInvestorReminderCandidates(now, before, limit = 100) {
+    return db()
+      .select({ id: U.id, name: U.name, email: U.email, creativeInvestorUntil: U.creativeInvestorUntil })
+      .from(U)
+      .where(
+        and(
+          eq(U.status, 'member'),
+          gt(U.creativeInvestorUntil, now),
+          lte(U.creativeInvestorUntil, before),
+          or(isNull(U.creativeInvestorReminderFor), ne(U.creativeInvestorReminderFor, U.creativeInvestorUntil)),
+        ),
+      )
+      .limit(limit);
+  },
+
+  /** Marks the end `until` reminded, unless another run did. Resolves to true when it did. */
+  async claimCreativeInvestorReminder(id, until) {
+    const rows = await db()
+      .update(U)
+      .set({ creativeInvestorReminderFor: until })
+      .where(
+        and(
+          eq(U.id, id),
+          eq(U.creativeInvestorUntil, until),
+          or(isNull(U.creativeInvestorReminderFor), ne(U.creativeInvestorReminderFor, until)),
+        ),
+      )
       .returning({ id: U.id });
     return rows.length > 0;
   },

@@ -203,7 +203,12 @@ function getSettings(user) {
 
 async function updateSettings(user, changes) {
   const updated = await db.users.update(user.id, {
-    settings: { notifications: changes.notifications, reminderTime: changes.reminderTime, language: changes.language },
+    settings: {
+      notifications: changes.notifications,
+      push: changes.push,
+      reminderTime: changes.reminderTime,
+      language: changes.language,
+    },
   });
   return { settings: updated.settings };
 }

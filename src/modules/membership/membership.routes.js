@@ -49,7 +49,8 @@ router.put('/type', changeLimiter, validate({ body: typeSchema }), async (req, r
 
 /**
  * POST /membership/donation — { amountCents }: a gift to Papolona from any signed-in user (demo payments).
- * Returns { payment }. 400 INVALID_AMOUNT, 503 PAYMENTS_UNAVAILABLE.
+ * Returns { payment, creativeInvestor }: creativeInvestor is true when this gift made a member a Creative
+ * Investor (CREATIVE_INVESTOR_CENTS given within 12 months). 400 INVALID_AMOUNT, 503 PAYMENTS_UNAVAILABLE.
  */
 const donationSchema = z.object({ amountCents: z.number().int() });
 router.post('/donation', changeLimiter, validate({ body: donationSchema }), async (req, res) => {
@@ -84,6 +85,21 @@ const stoneSchema = z.object({
 router.post('/stone', changeLimiter, validate({ body: stoneSchema }), async (req, res) => {
   const { package: packageId, ...address } = req.body;
   res.status(201).json({ success: true, data: await membershipService.orderStone(req.user, address, packageId) });
+});
+
+const contactSchema = z.object({
+  organisation: z.string().trim().min(2).max(160),
+  role: z.string().trim().max(120).default(''),
+  message: z.string().trim().min(20).max(3000),
+});
+
+/**
+ * POST /membership/creative-investor/contact — { organisation, role?, message }: writes to the team about
+ * becoming a Creative Investor (e.g. by buying Mark Dolamore original art), or, from a Creative Investor,
+ * proposes a collaboration (sent as a priority). Returns { sent: true }.
+ */
+router.post('/creative-investor/contact', changeLimiter, validate({ body: contactSchema }), async (req, res) => {
+  res.status(201).json({ success: true, data: await membershipService.contactCreativeInvestor(req.user, req.body) });
 });
 
 const retreatSchema = z.object({ motivation: z.string().trim().min(20).max(2000) });

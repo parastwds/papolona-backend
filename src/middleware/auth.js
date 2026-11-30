@@ -38,4 +38,10 @@ async function requireAuth(req, _res, next) {
   next();
 }
 
-module.exports = { requireAuth };
+/** After requireAuth: only the Papolona team (role 'admin'). */
+function requireAdmin(req, _res, next) {
+  if (req.user?.role !== 'admin') throw ApiError.forbidden('ADMIN_ONLY', 'Only the Papolona team can do this.');
+  next();
+}
+
+module.exports = { requireAuth, requireAdmin };

@@ -200,8 +200,15 @@ async function refresh({ refreshToken }, meta) {
   return { tokens };
 }
 
-const logout = (sessionId) => sessions.revokeSession(sessionId, 'logout');
-const logoutAll = (userId) => sessions.revokeAllForUser(userId, 'logout_all');
+// Signing out also stops pushes to the device(s).
+const logout = async (sessionId) => {
+  await sessions.revokeSession(sessionId, 'logout');
+  await db.push.removeForSession(sessionId);
+};
+const logoutAll = async (userId) => {
+  await sessions.revokeAllForUser(userId, 'logout_all');
+  await db.push.removeForUser(userId);
+};
 
 // ---------------------------------------------------------------- password reset
 

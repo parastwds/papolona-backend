@@ -4,6 +4,7 @@ const db = require('../../db');
 const { DuplicateError } = require('../../db/errors');
 const ApiError = require('../../utils/ApiError');
 const standing = require('../membership/standing');
+const { isCreativeInvestor } = require('../membership/creativeInvestor');
 
 /**
  * Series: after probation, a member may choose a run of 1, 2, 3, 6, 12 or 24 readings (Explorers: 1, 2 and
@@ -43,12 +44,14 @@ const conversionPrice = (length) =>
 const LENGTHS = OPTIONS.map((o) => o.length);
 // Explorers may read singles, twins and Level 1 (3) only; Creators and Collectors any length.
 const EXPLORER_LENGTHS = [1, 2, 3];
-const isExplorer = (user) => user.membershipType === 'explorer';
+// A Creative Investor can do everything: never limited as an Explorer or a provisional Creator.
+const isExplorer = (user) => user.membershipType === 'explorer' && !isCreativeInvestor(user);
 /**
  * A Creator who has not converted their first Level 1 series yet: they read like an Explorer (singles,
  * twins, Level 1) and become a full Creator with that first conversion (see convert).
  */
-const isProvisionalCreator = (user) => user.membershipType === 'creator' && !user.creatorConfirmedAt;
+const isProvisionalCreator = (user) =>
+  user.membershipType === 'creator' && !user.creatorConfirmedAt && !isCreativeInvestor(user);
 /** The series lengths this member may start. */
 const allowedLengths = (user) => (isExplorer(user) || isProvisionalCreator(user) ? EXPLORER_LENGTHS : LENGTHS);
 const optionFor = (length) => OPTIONS.find((o) => o.length === length);
@@ -93,8 +96,9 @@ const toPublicListing = (l) =>
  * marketplace listing, if any.
  */
 // The membership a series was made under, as its reference code.
-const REF_CODES = { explorer: 'EX', creator: 'CR', collector: 'CO', universal: 'UN' };
-const refCodeFor = (user) => REF_CODES[user.membershipType] ?? 'ME';
+// CI: made as a Creative Investor (the membership first called Universal, reserved as UN).
+const REF_CODES = { explorer: 'EX', creator: 'CR', collector: 'CO' };
+const refCodeFor = (user) => (isCreativeInvestor(user) ? 'CI' : REF_CODES[user.membershipType] ?? 'ME');
 
 /** "CR3-00042": membership code, level (P for a practice single or twin), running number. */
 function referenceOf(series) {

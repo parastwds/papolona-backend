@@ -2,6 +2,9 @@ const db = require('../../db');
 const ApiError = require('../../utils/ApiError');
 const { publicName } = require('../artwork/artwork.service');
 const series = require('../series/series.service');
+const { isCreativeInvestor } = require('../membership/creativeInvestor');
+const art = require('../art/art.service');
+const push = require('../push/push.service');
 
 /**
  * Member profiles, opened from search in Discover. Anyone signed in sees a member's name, photo, bio,
@@ -16,7 +19,11 @@ const publicUser = (u) => ({ id: u.id, name: publicName(u.name), avatarUrl: u.av
 
 /** "Creator", "Member" or "Apprentice". */
 const roleOf = (user) =>
-  user.status === 'member' ? MEMBERSHIP_TITLES[user.membershipType] ?? 'Member' : 'Apprentice';
+  isCreativeInvestor(user)
+    ? 'Creative Investor'
+    : user.status === 'member'
+    ? MEMBERSHIP_TITLES[user.membershipType] ?? 'Member'
+    : 'Apprentice';
 
 /** Where the viewer stands: 'self', 'approved', 'pending', 'denied' or 'none'. */
 async function accessOf(owner, viewer) {
@@ -58,7 +65,10 @@ async function profile(viewer, id) {
       thread.status === 'accepted' ? 'connected' : thread.status === 'pending' && !mine ? 'incoming' : mine ? 'requested' : 'none';
     dm = { state, threadId: state === 'none' ? null : thread.id };
   }
+  // A Creator's art for sale is public: anyone who can see the profile can buy an edition.
+  const artworks = await art.byCreator(viewer, id);
   const result = {
+    art: artworks,
     member: {
       ...publicUser({ id: user.id, name: user.name, avatarUrl: user.profile.avatarUrl }),
       bio: user.profile.bio ?? '',
@@ -85,6 +95,16 @@ async function profile(viewer, id) {
       interpretation: r.interpretation ?? '',
     })),
     nfts: await series.withBadges(nfts),
+    // The viewer's own offers waiting on these NFTs: { [seriesId]: { id, amount } }.
+    myOffers:
+      id === viewer.id
+        ? {}
+        : Object.fromEntries(
+            Object.entries(await db.offers.pendingByBuyer(viewer.id, nfts.map((s) => s.id))).map(([sid, o]) => [
+              sid,
+              { id: o.id, amount: o.amount },
+            ]),
+          ),
   };
 }
 
@@ -95,6 +115,14 @@ async function requestAccess(viewer, id) {
   const { byX: blockedThem } = await db.dms.blocksBetween(viewer.id, id);
   if (blockedThem) throw ApiError.conflict('YOU_BLOCKED', 'You have blocked this member.');
   const access = await db.members.requestAccess(id, viewer.id);
+  if (access.status === 'pending') {
+    push.notify(id, {
+      category: 'messages',
+      title: `${publicName(viewer.name)} asks to see your readings and NFTs`,
+      body: 'Approve or deny the request.',
+      data: { screen: 'Reminders' },
+    });
+  }
   return { access: access.status };
 }
 
@@ -108,6 +136,14 @@ async function pendingRequests(owner) {
 async function answer(owner, requestId, approve) {
   const updated = await db.members.answerAccess(owner.id, requestId, approve ? 'approved' : 'denied');
   if (!updated) throw ApiError.notFound('REQUEST_NOT_FOUND', 'Request not found.');
+  if (approve && updated.viewerId) {
+    push.notify(updated.viewerId, {
+      category: 'messages',
+      title: `${publicName(owner.name)} let you see their profile`,
+      body: 'Their readings and NFTs are open to you.',
+      data: { screen: 'MemberProfile', params: { userId: owner.id, name: publicName(owner.name) } },
+    });
+  }
   return { status: updated.status };
 }
 

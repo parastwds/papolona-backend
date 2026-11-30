@@ -41,5 +41,6 @@ const singleImage = (field, maxMb) => {
 
 const avatarUpload = singleImage('avatar', env.AVATAR_MAX_MB);
 const journalPhotoUpload = singleImage('photo', env.JOURNAL_PHOTO_MAX_MB);
+const artUpload = singleImage('image', env.ART_MAX_MB);
 
-module.exports = { avatarUpload, journalPhotoUpload, detectImageType };
+module.exports = { avatarUpload, journalPhotoUpload, artUpload, detectImageType };

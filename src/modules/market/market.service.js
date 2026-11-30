@@ -8,6 +8,8 @@ const { publicName } = require('../artwork/artwork.service');
 const membership = require('../membership/membership.service');
 const series = require('../series/series.service');
 const standing = require('../membership/standing');
+const { isCreativeInvestor } = require('../membership/creativeInvestor');
+const push = require('../push/push.service');
 
 /**
  * The marketplace: active members sell the NFTs they own (converted emblems, their own or bought).
@@ -28,7 +30,9 @@ const MIN_PRICE_CENTS = 100;
 const MAX_PRICE_CENTS = 10_000_000;
 const DAY = 24 * 60 * 60 * 1000;
 
-const isCollector = (user) => user.status === 'member' && user.membershipType === 'collector';
+// Creative Investors bid in the Collectors' auctions too.
+const isCollector = (user) =>
+  (user.status === 'member' && user.membershipType === 'collector') || isCreativeInvestor(user);
 
 /** The least the next bid may be once the highest is `highestCents`: AUCTION_MIN_INCREMENT_PERCENT more, and 100 pennies more at least. */
 const minNextBid = (highestCents) =>
@@ -95,6 +99,18 @@ async function toPublicOffers(offers, viewer, now = new Date()) {
 
 /** Emails the winner and the seller once an auction is settled. A failed email is logged, not thrown. */
 async function announceSale(listing, winnerId) {
+  push.notify(winnerId, {
+    category: 'market',
+    title: 'You won a Papolona auction',
+    body: `Your bid of ${formatMoney(listing.priceCents, listing.currency)} was the highest. The NFT is yours.`,
+    data: { screen: 'SeriesDetail', params: { seriesId: listing.seriesId } },
+  });
+  push.notify(listing.sellerId, {
+    category: 'market',
+    title: 'Your NFT sold at auction',
+    body: `A Collector bought it for ${formatMoney(listing.priceCents, listing.currency)}. Your share is in your pennies.`,
+    data: { screen: 'Listing', params: { id: listing.id } },
+  });
   const [winner, seller] = await Promise.all([db.users.findById(winnerId), db.users.findById(listing.sellerId)]);
   const price = formatMoney(listing.priceCents, listing.currency);
   const mails = [
@@ -232,6 +248,8 @@ async function create(signedIn, { seriesId, priceCents }, now = new Date()) {
       },
       now,
     );
+    // On the marketplace it is bought there: offers made on it are cancelled and given back.
+    await db.offers.cancelPendingFor(seriesId, now);
     return get(user, listing.id, now);
   } catch (err) {
     if (err instanceof DuplicateError) throw ApiError.conflict('ALREADY_LISTED', 'This NFT is already for sale.');
@@ -266,9 +284,19 @@ async function bid(signedIn, id, { amountCents }, now = new Date()) {
   if (!Number.isInteger(amountCents) || amountCents > MAX_PRICE_CENTS) {
     throw ApiError.badRequest('INVALID_PRICE', 'Choose a bid between 100 and 10,000,000 pennies.');
   }
+  // Whoever leads now, to tell them if this bid beats theirs.
+  const before = (await db.market.bidSummaries([id]))[id] ?? null;
   const result = await db.market.placeBid(id, user.id, amountCents, minNextBid, now);
   switch (result.error) {
     case undefined:
+      if (before?.highestBidderId && before.highestBidderId !== user.id) {
+        push.notify(before.highestBidderId, {
+          category: 'market',
+          title: 'You were outbid',
+          body: `A Collector bid ${formatMoney(amountCents, offer.currency)}. Your pennies are back; bid again before the auction closes.`,
+          data: { screen: 'Listing', params: { id } },
+        });
+      }
       return get(user, id, now);
     case 'CLOSED':
       throw ApiError.conflict('LISTING_CLOSED', 'This NFT is no longer for sale.');
@@ -303,6 +331,12 @@ async function buy(user, id, now = new Date()) {
   const result = await db.market.buy(user.id, id, { feePercent: env.MARKET_FEE_PERCENT }, now);
   // Someone else bought it first, or the seller withdrew it: nothing was charged.
   if (!result) throw ApiError.conflict('LISTING_CLOSED', 'This NFT is no longer for sale.');
+  push.notify(offer.sellerId, {
+    category: 'market',
+    title: 'Your NFT sold',
+    body: `${publicName(user.name)} bought it for ${formatMoney(offer.priceCents, offer.currency)}. Your share is in your pennies.`,
+    data: { screen: 'Listing', params: { id } },
+  });
   return {
     listing: (await get(user, id, now)).listing,
     series: (await series.withBadges([result.series]))[0],

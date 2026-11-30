@@ -112,7 +112,34 @@ async function removeJournalPhotos(publicIds) {
   }
 }
 
+/** Each Creator's artworks live in their own folder, so an artwork can only use that Creator's uploads. */
+const artFolder = (userId) => `${env.CLOUDINARY_ART_FOLDER}/${userId}`;
+
+/** The HTTPS delivery URL of a stored artwork, built here from its id. */
+const artUrl = (publicId) =>
+  env.NODE_ENV === 'test' || !configured ? fakeUrl(publicId) : cloudinary.url(publicId, { secure: true });
+
+/**
+ * Uploads a Creator's artwork as made (no crop), scaled down to 3000px on the long side. Returns
+ * { publicId, url, width, height }.
+ */
+async function saveArtwork(buffer, userId) {
+  if (env.NODE_ENV === 'test') {
+    const publicId = `${artFolder(userId)}/${randomName()}`;
+    uploads.set(publicId, fakeUrl(publicId));
+    return { publicId, url: fakeUrl(publicId), width: 1600, height: 1200 };
+  }
+  const result = await upload(buffer, {
+    folder: artFolder(userId),
+    transformation: [{ width: 3000, height: 3000, crop: 'limit' }],
+  });
+  return { publicId: result.public_id, url: result.secure_url, width: result.width, height: result.height };
+}
+
 module.exports = {
+  artFolder,
+  artUrl,
+  saveArtwork,
   saveAvatar,
   removeAvatar,
   journalFolder,

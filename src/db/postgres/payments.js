@@ -71,7 +71,7 @@ const payments = {
   /** The user's successful payments for `purpose` since `since`, newest first: [{ amountCents, createdAt }]. */
   async paidSince(userId, purpose, since) {
     return db()
-      .select({ amountCents: P.amountCents, createdAt: P.createdAt })
+      .select({ amountCents: P.amountCents, currency: P.currency, createdAt: P.createdAt })
       .from(P)
       .where(and(eq(P.userId, userId), eq(P.purpose, purpose), eq(P.status, 'succeeded'), gte(P.createdAt, since)))
       .orderBy(desc(P.createdAt));

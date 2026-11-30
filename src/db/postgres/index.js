@@ -12,6 +12,9 @@ const { stats } = require('./stats');
 const { reminders, readingReminderCandidates, claimReadingReminder } = require('./reminders');
 const { payments } = require('./payments');
 const { pennies } = require('./pennies');
+const { offers } = require('./offers');
+const { art } = require('./art');
+const { push } = require('./push');
 const { series } = require('./series');
 const { badges } = require('./badges');
 const { community } = require('./community');
@@ -78,6 +81,9 @@ module.exports = {
   readingReminders: { candidates: readingReminderCandidates, claim: claimReadingReminder },
   payments,
   pennies,
+  offers,
+  art,
+  push,
   series,
   badges,
   community,

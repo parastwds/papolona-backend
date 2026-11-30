@@ -3,6 +3,7 @@ const db = require('../../db');
 const ApiError = require('../../utils/ApiError');
 const logger = require('../../utils/logger');
 const { sendMail } = require('../../utils/mailer');
+const push = require('../push/push.service');
 const { localDateTime, nextOccurrence } = require('../../utils/zonedTime');
 
 /**
@@ -101,6 +102,12 @@ async function dispatchCustom(now) {
   for (const reminder of due) {
     const nextAt = nextOccurrence(reminder.startsAt, reminder.repeat, reminder.timeZone, now);
     if (!(await db.reminders.claim(reminder.id, reminder.remindAt, nextAt, now))) continue;
+    push.notify(reminder.userId, {
+      category: 'readings',
+      title: reminder.title,
+      body: reminder.note || 'Your Papolona reminder.',
+      data: { screen: 'Reminders' },
+    });
     try {
       await sendMail({ to: reminder.email, ...reminderMail(reminder) });
       result.sent += 1;
@@ -132,6 +139,12 @@ async function dispatchReadings(now) {
     if (latest && localDateTime(latest.generatedAt, user.timeZone).date === local.date) continue;
 
     if (!(await db.readingReminders.claim(user.id, local.date))) continue;
+    push.notify(user.id, {
+      category: 'readings',
+      title: 'Your reading is waiting',
+      body: 'Ask a question in the Journal and draw today’s clue.',
+      data: { screen: 'Journal' },
+    });
     try {
       await sendMail({ to: user.email, ...readingMail(user) });
       result.sent += 1;
@@ -167,6 +180,12 @@ async function dispatchActive(now) {
   const due = await db.market.activeReminderCandidates(now, new Date(now.getTime() + ACTIVE_NUDGE_MS), windowMs);
   for (const user of due) {
     await db.market.markActiveReminder(user.id, user.activeUntil);
+    push.notify(user.id, {
+      category: 'membership',
+      title: 'Convert an NFT to stay active',
+      body: 'Your active membership ends in a week. Convert one of your emblems before then.',
+      data: { screen: 'Collect' },
+    });
     try {
       await sendMail({ to: user.email, ...activeMail(user) });
       result.sent += 1;
@@ -205,6 +224,8 @@ async function dispatchLastHour(now) {
   const due = await db.clueDraws.lastHourCandidates(from, to, MAX_READING_ATTEMPTS, BATCH);
   for (const reading of due) {
     if (!(await db.clueDraws.claimDeadlineWarning(reading.id, now))) continue;
+    // No push here: the app schedules this warning on the phone itself (readingWarning in the app), so
+    // it arrives without a server or push credentials. The email still goes.
     try {
       await sendMail({ to: reading.email, ...lastHourMail(reading) });
       result.sent += 1;
@@ -236,6 +257,12 @@ async function dispatchCollectors(now) {
   const due = await db.users.collectorNudgeCandidates(since, BATCH);
   for (const user of due) {
     if (!(await db.users.claimCollectorNudge(user.id, since, now))) continue;
+    push.notify(user.id, {
+      category: 'membership',
+      title: 'You can start creating too',
+      body: 'Switch to Creator: your first Level 1 NFT makes you a full Creator.',
+      data: { screen: 'Membership' },
+    });
     try {
       await sendMail({ to: user.email, ...collectorMail(user) });
       result.sent += 1;
@@ -247,22 +274,70 @@ async function dispatchCollectors(now) {
   return result;
 }
 
+function creativeInvestorMail({ name, creativeInvestorUntil }) {
+  const day = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' }).format(creativeInvestorUntil);
+  return {
+    subject: 'Your Creative Investor year ends soon',
+    text: [
+      `Hello ${name || 'there'},`,
+      '',
+      `Your status as a Papolona Creative Investor ends on ${day}. To renew it for another year, give to Papolona again (Profile > Support Papolona) or buy Mark Dolamore original art; write to us from Membership in the app if you would like to talk about either.`,
+      '',
+      'Thank you for everything you have made possible this year.',
+      '',
+      'Papolona',
+    ].join('\n'),
+  };
+}
+
+/** Reminds each Creative Investor once, CREATIVE_INVESTOR_REMINDER_DAYS before their status ends. */
+async function dispatchCreativeInvestors(now) {
+  const result = { sent: 0, failed: 0 };
+  const before = new Date(now.getTime() + env.CREATIVE_INVESTOR_REMINDER_DAYS * 24 * 60 * 60 * 1000);
+  const due = await db.users.creativeInvestorReminderCandidates(now, before, BATCH);
+  for (const user of due) {
+    if (!(await db.users.claimCreativeInvestorReminder(user.id, user.creativeInvestorUntil))) continue;
+    push.notify(user.id, {
+      category: 'membership',
+      title: 'Your Creative Investor year ends soon',
+      body: 'Renew it by giving to Papolona or buying Mark Dolamore original art.',
+      data: { screen: 'Membership' },
+    });
+    try {
+      await sendMail({ to: user.email, ...creativeInvestorMail(user) });
+      result.sent += 1;
+    } catch (err) {
+      result.failed += 1;
+      logger.error(`Creative Investor reminder for ${user.id} failed`, err.message);
+    }
+  }
+  return result;
+}
+
 async function dispatchDue(now = new Date()) {
   const reminders = await dispatchCustom(now);
   const readings = await dispatchReadings(now);
   const active = await dispatchActive(now);
   const lastHour = await dispatchLastHour(now);
   const collectors = await dispatchCollectors(now);
+  const creativeInvestors = await dispatchCreativeInvestors(now);
+  // Receipts of pushes sent about 15 minutes ago: tokens of uninstalled apps are dropped.
+  const pushReceipts = await require('../push/push.service')
+    .checkReceipts(now)
+    .catch((err) => {
+      logger.error('Push receipts check failed', err.message);
+      return { checked: 0, removed: 0 };
+    });
   // Collectors' auctions that have closed: each NFT goes to its highest bidder. Required here, not at the
   // top, to keep the market's dependencies out of the reminders module's load order.
   const auctions = await require('../market/market.service').settleDueAuctions(now);
-  const total = [reminders, readings, active, lastHour, collectors].reduce((n, r) => n + r.sent + r.failed, 0);
+  const total = [reminders, readings, active, lastHour, collectors, creativeInvestors].reduce((n, r) => n + r.sent + r.failed, 0);
   if (total > 0) {
     logger.info(
-      `Reminders: ${reminders.sent} sent, ${reminders.failed} failed; reading reminders: ${readings.sent} sent, ${readings.failed} failed; active membership: ${active.sent} sent, ${active.failed} failed; last hour: ${lastHour.sent} sent, ${lastHour.failed} failed; collectors: ${collectors.sent} sent, ${collectors.failed} failed`,
+      `Reminders: ${reminders.sent} sent, ${reminders.failed} failed; reading reminders: ${readings.sent} sent, ${readings.failed} failed; active membership: ${active.sent} sent, ${active.failed} failed; last hour: ${lastHour.sent} sent, ${lastHour.failed} failed; collectors: ${collectors.sent} sent, ${collectors.failed} failed; creative investors: ${creativeInvestors.sent} sent, ${creativeInvestors.failed} failed`,
     );
   }
-  return { reminders, readings, active, lastHour, collectors, auctions };
+  return { reminders, readings, active, lastHour, collectors, creativeInvestors, auctions, pushReceipts };
 }
 
 module.exports = { list, create, update, remove, dispatchDue, MAX_REMINDERS };

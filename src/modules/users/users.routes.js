@@ -51,6 +51,15 @@ const settingsSchema = z
       })
       .strict()
       .optional(),
+    push: z
+      .object({
+        readings: z.boolean().optional(),
+        messages: z.boolean().optional(),
+        market: z.boolean().optional(),
+        membership: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
     reminderTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use 24-hour HH:mm, e.g. 09:00.').optional(),
     language: z.enum(['en']).optional(), // extend when translations exist
   })

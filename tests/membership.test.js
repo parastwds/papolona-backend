@@ -310,21 +310,25 @@ describe('donations', () => {
     expect((await api().post('/api/v1/membership/donation').send({ amountCents: 1000 })).status).toBe(401);
     const { token, userId } = await signedIn();
     expect((await donate(token, 50)).body.error.code).toBe('INVALID_AMOUNT');
-    expect((await donate(token, 2000000)).body.error.code).toBe('INVALID_AMOUNT');
-    // Given in pennies: more than the 1,000 a new user has is refused.
-    expect((await donate(token, 2500)).status).toBe(402);
-    const res = await donate(token, 600);
+    expect((await donate(token, 10000001)).body.error.code).toBe('INVALID_AMOUNT');
+    // Real money (demo), not pennies: the wallet is untouched.
+    const res = await donate(token, 2500);
     expect(res.status).toBe(201);
-    expect(res.body.data.payment).toMatchObject({ purpose: 'donation', amountCents: 600, currency: 'PNY' });
-    expect((await db.users.findById(userId)).walletCents).toBe(400);
+    expect(res.body.data.payment).toMatchObject({
+      purpose: 'donation',
+      amountCents: 2500,
+      currency: env.MEMBERSHIP_CURRENCY,
+      provider: 'demo',
+    });
+    expect((await db.users.findById(userId)).walletCents).toBe(1000);
     const purchases = await api().get('/api/v1/users/me/purchases').set(bearer(token));
     expect(purchases.body.data.purchases.map((p) => p.purpose)).toContain('donation');
     expect(await db.payments.list(userId)).toHaveLength(1);
   });
 
-  test('without real payments set up, giving pennies still works', async () => {
+  test('no payments set up: nothing is charged', async () => {
     env.DEMO_PAYMENTS = false;
     const { token } = await signedIn();
-    expect((await donate(token, 100)).status).toBe(201);
+    expect((await donate(token, 1000)).status).toBe(503);
   });
 });

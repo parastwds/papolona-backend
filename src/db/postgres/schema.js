@@ -59,6 +59,11 @@ const users = pgTable(
     notifySequenceDeadline: boolean('notify_sequence_deadline').notNull().default(true),
     notifyProductUpdates: boolean('notify_product_updates').notNull().default(true),
     notifyMarketing: boolean('notify_marketing').notNull().default(false),
+    // Push notifications, by category (see push.service), on until the user turns one off.
+    pushReadings: boolean('push_readings').notNull().default(true),
+    pushMessages: boolean('push_messages').notNull().default(true),
+    pushMarket: boolean('push_market').notNull().default(true),
+    pushMembership: boolean('push_membership').notNull().default(true),
     reminderTime: text('reminder_time').notNull().default('09:00'),
     // The user's local date (YYYY-MM-DD) the daily reading reminder was last emailed: at most one a day.
     readingReminderSentOn: text('reading_reminder_sent_on'),
@@ -87,6 +92,10 @@ const users = pgTable(
     creatorConfirmedAt: at('creator_confirmed_at'),
     // When a Collector was last emailed that they can start creating too.
     collectorNudgedAt: at('collector_nudged_at'),
+    // Creative Investor until then (see creativeInvestor.js); null if never. The end the user was last
+    // reminded of, so each end is reminded once.
+    creativeInvestorUntil: at('creative_investor_until'),
+    creativeInvestorReminderFor: at('creative_investor_reminder_for'),
     // The end of the active window the user was last emailed a "convert an NFT to stay active" nudge for.
     activeReminderFor: at('active_reminder_for'),
     failedLoginAttempts: integer('failed_login_attempts').notNull().default(0),
@@ -393,6 +402,8 @@ const PAYMENT_PURPOSES = [
   'collector_fee',
   'donation',
   'penny_pack',
+  // An edition of a Creator's own artwork (see creatorArtworks), paid in pennies.
+  'art_edition',
 ];
 const PAYMENT_PROVIDERS = ['demo', 'pennies'];
 const PAYMENT_STATUSES = ['succeeded', 'failed', 'refunded'];
@@ -703,6 +714,12 @@ const PENNY_REASONS = [
   'nft_sale',
   'refund',
   'migration',
+  // An offer on a member's NFT holds the buyer's pennies until it is answered or withdrawn.
+  'offer_hold',
+  'offer_refund',
+  // An edition of a Creator's artwork: the buyer pays, the Creator gets their share.
+  'art_edition',
+  'art_sale',
 ];
 const pennyTransactions = pgTable(
   'penny_transactions',
@@ -723,7 +740,115 @@ const pennyTransactions = pgTable(
   ],
 );
 
+// An offer to buy a member's NFT, made from their profile. It holds the buyer's pennies while pending;
+// the owner accepts (the NFT and the pennies change hands) or declines, or the buyer withdraws it.
+const OFFER_STATUSES = ['pending', 'accepted', 'declined', 'withdrawn', 'cancelled'];
+const nftOffers = pgTable(
+  'nft_offers',
+  {
+    id: id(),
+    seriesId: uuid('series_id').notNull().references(() => nftSeries.id, { onDelete: 'cascade' }),
+    buyerId: uuid('buyer_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    // Who owned the NFT when the offer was made: only they can answer it.
+    ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    amount: integer('amount').notNull(),
+    message: text('message').notNull().default(''),
+    status: text('status').notNull().default('pending'),
+    answeredAt: at('answered_at'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check('nft_offers_status_check', oneOf(t.status, OFFER_STATUSES)),
+    check('nft_offers_amount_check', sql`${t.amount} > 0`),
+    check('nft_offers_message_length', sql`char_length(${t.message}) <= 500`),
+    // One pending offer per buyer and NFT.
+    uniqueIndex('nft_offers_one_pending_idx').on(t.seriesId, t.buyerId).where(sql`${t.status} = 'pending'`),
+    index('nft_offers_owner_idx').on(t.ownerId, t.status, t.createdAt),
+    index('nft_offers_buyer_idx').on(t.buyerId, t.createdAt),
+  ],
+);
+
+// A Creator's own artwork, uploaded to their gallery and sold as a numbered edition (editionSize copies,
+// each at priceCents pennies). Withdrawn artworks sell no more editions; those sold stay with their buyers.
+const ARTWORK_STATUSES = ['published', 'withdrawn'];
+const creatorArtworks = pgTable(
+  'creator_artworks',
+  {
+    id: id(),
+    creatorId: uuid('creator_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    imagePublicId: text('image_public_id').notNull(),
+    imageWidth: integer('image_width'),
+    imageHeight: integer('image_height'),
+    editionSize: integer('edition_size').notNull(),
+    priceCents: integer('price_cents').notNull(),
+    status: text('status').notNull().default('published'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check('creator_artworks_status_check', oneOf(t.status, ARTWORK_STATUSES)),
+    check('creator_artworks_title_length', sql`char_length(${t.title}) between 1 and 80`),
+    check('creator_artworks_description_length', sql`char_length(${t.description}) <= 1000`),
+    check('creator_artworks_edition_check', sql`${t.editionSize} between 1 and 100`),
+    check('creator_artworks_price_check', sql`${t.priceCents} > 0`),
+    index('creator_artworks_creator_idx').on(t.creatorId, t.createdAt),
+  ],
+);
+
+// One edition of a Creator's artwork, numbered 1..editionSize in the order they were bought.
+const artworkEditions = pgTable(
+  'artwork_editions',
+  {
+    id: id(),
+    artworkId: uuid('artwork_id').notNull().references(() => creatorArtworks.id, { onDelete: 'cascade' }),
+    buyerId: uuid('buyer_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    number: integer('number').notNull(),
+    priceCents: integer('price_cents').notNull(),
+    paymentId: uuid('payment_id').references(() => payments.id, { onDelete: 'set null' }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex('artwork_editions_number_idx').on(t.artworkId, t.number),
+    index('artwork_editions_buyer_idx').on(t.buyerId, t.createdAt),
+  ],
+);
+
+// The Expo push token of each device the user signed in on, tied to that sign-in: signing out of it (or
+// every device) removes it, and only tokens of live sessions are sent to.
+const pushTokens = pgTable(
+  'push_tokens',
+  {
+    id: id(),
+    userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    sessionId: uuid('session_id').references(() => sessions.id, { onDelete: 'cascade' }),
+    token: text('token').notNull(),
+    platform: text('platform'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex('push_tokens_token_idx').on(t.token), index('push_tokens_user_idx').on(t.userId)],
+);
+
+// Expo push tickets awaiting their receipt (checked about 15 minutes after sending), so tokens of
+// uninstalled apps (DeviceNotRegistered) are dropped.
+const pushTickets = pgTable(
+  'push_tickets',
+  {
+    id: text('id').primaryKey(),
+    token: text('token').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index('push_tickets_created_idx').on(t.createdAt)],
+);
+
 module.exports = {
+  pushTokens,
+  pushTickets,
+  nftOffers,
+  creatorArtworks,
+  artworkEditions,
   pennyTransactions,
   PENNY_REASONS,
   questionnaires,

@@ -1,5 +1,6 @@
 const env = require('../../config/env');
 const db = require('../../db');
+const { isCreativeInvestor } = require('../membership/creativeInvestor');
 
 /**
  * Standing: Creators and Collectors keep their membership by meeting its terms within each period of
@@ -22,7 +23,12 @@ const YEAR = 365 * DAY;
  * purchases fall short).
  */
 async function artYear(userId, now) {
-  const purchases = await db.payments.paidSince(userId, 'nft_purchase', new Date(now.getTime() - YEAR));
+  const since = new Date(now.getTime() - YEAR);
+  // Members' NFTs and editions of Creators' art both count, newest first.
+  const purchases = [
+    ...(await db.payments.paidSince(userId, 'nft_purchase', since)),
+    ...(await db.payments.paidSince(userId, 'art_edition', since)),
+  ].sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt));
   let total = 0;
   let coveredUntil = null;
   for (const p of purchases) {
@@ -45,6 +51,8 @@ async function standing(user, now = new Date()) {
   const type = user.membershipType;
   const base = { required: false, type: type ?? null, met: true, dueBy: null, periodDays: env.STANDING_PERIOD_DAYS };
   if (user.status !== 'member' || (type !== 'creator' && type !== 'collector')) return base;
+  // A Creative Investor has no terms while the status lasts.
+  if (isCreativeInvestor(user, now)) return { ...base, type };
   if (type === 'creator' && !user.creatorConfirmedAt) return { ...base, type };
 
   // The first period runs from when the membership was chosen (for a Creator, from when they became full,
