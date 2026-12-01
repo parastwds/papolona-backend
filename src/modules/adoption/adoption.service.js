@@ -145,8 +145,8 @@ async function openOnProfile(ownerId, now = new Date()) {
 /**
  * One series as adoption sees it: { series, maker, owner, open, protectedUntil, conversionPrice, request,
  * canRequest, canAdopt, adopted, readings, judgement, ...rules }. readings is null unless the viewer may
- * read them all. 404 for a series that is still protected (except to its owner), or not open to adoption
- * and not adopted by the viewer.
+ * read them all. Any set with an emblem earned can be seen (emblems are public); 404 otherwise, and
+ * between members who have blocked each other.
  */
 async function detail(viewer, seriesId, now = new Date()) {
   const found = await db.adoption.findSeries(seriesId);
@@ -156,7 +156,10 @@ async function detail(viewer, seriesId, now = new Date()) {
   const adoptedByMe = mine && Boolean(s.adoptedAt) && s.creatorId !== viewer.id;
   const open = isOpen(s, now);
   const request = mine ? null : await db.adoption.findRequest(s.id, viewer.id);
-  if (!mine && !open && !request) throw ApiError.notFound('SERIES_NOT_FOUND', 'Series not found.');
+  // Emblems are public: any set with an emblem earned opens here; only open ones can be adopted.
+  if (!mine && !request && (!s.revealedTiles?.length || s.artworkKey === series.NO_ARTWORK)) {
+    throw ApiError.notFound('SERIES_NOT_FOUND', 'Series not found.');
+  }
   if (!mine && (await blockedBetween(viewer.id, s.userId))) throw ApiError.notFound('SERIES_NOT_FOUND', 'Series not found.');
 
   const makerId = s.creatorId ?? s.userId;

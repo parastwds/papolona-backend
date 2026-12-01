@@ -71,11 +71,13 @@ describe('adoption of unconverted series', () => {
     const until = new Date(series.protectedUntil).getTime();
     expect(until - new Date(series.completedAt).getTime()).toBe(env.ADOPTION_PROTECTION_DAYS * DAY);
 
-    // Protected: nobody else sees it.
+    // Protected: its emblems are public, but it can't be adopted yet.
     expect((await get(grace, '')).body.data.items).toEqual([]);
-    expect((await get(grace, `/${series.id}`)).status).toBe(404);
+    expect((await get(grace, `/${series.id}`)).body.data).toMatchObject({ open: false, readings: null, canRequest: false, canAdopt: false });
     expect((await post(grace, `/${series.id}/request`)).body.error.code).toBe('NOT_ADOPTABLE');
-    expect((await api().get(`/api/v1/members/${ada.id}`).set(bearer(grace.token))).body.data.adoptable).toEqual([]);
+    const before = (await api().get(`/api/v1/members/${ada.id}`).set(bearer(grace.token))).body.data;
+    expect(before.adoptable).toEqual([]);
+    expect(before.emblems.map((s) => s.id)).toEqual([series.id]);
 
     await db.testing.backdateCompletion(series.id, 31 * DAY);
     const list = (await get(grace, '')).body.data;

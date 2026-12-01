@@ -52,8 +52,8 @@ describe('offers from a member’s gallery', () => {
     const grace = await person('Grace Hopper', 'collector');
     const seriesId = await nftFor(ada);
 
-    // Not seen yet (private NFT, profile not opened to Grace).
-    expect((await offer(grace, { seriesId, amount: 20000 })).status).toBe(404);
+    // NFTs are public on their owner's profile: no access needed to offer (1,000 pennies: short).
+    expect((await offer(grace, { seriesId, amount: 20000 })).status).toBe(402);
     await letIn(ada, grace);
     expect((await offer(ada, { seriesId, amount: 20000 })).body.error.code).toBe('OWN_NFT');
     expect((await offer(grace, { seriesId, amount: 50 })).body.error.code).toBe('INVALID_AMOUNT');

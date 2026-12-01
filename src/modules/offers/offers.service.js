@@ -59,11 +59,7 @@ async function make(buyer, { seriesId, amount, message = '' }, now = new Date())
   if (nft.userId === buyer.id) throw ApiError.conflict('OWN_NFT', 'This NFT is already yours.');
   const blocks = await db.dms.blocksBetween(buyer.id, nft.userId);
   if (blocks.byX || blocks.byY) throw ApiError.notFound('NFT_NOT_FOUND', 'NFT not found.');
-  // Seen on the member's profile (they let the buyer in) or on the collective artwork.
-  const access = await db.members.findAccess(nft.userId, buyer.id);
-  if (access?.status !== 'approved' && !nft.publishedAt) {
-    throw ApiError.notFound('NFT_NOT_FOUND', 'NFT not found.');
-  }
+  // NFTs are public on their owner's profile: anyone signed in may make an offer.
   const listingId = await db.offers.activeListingId(seriesId);
   if (listingId) {
     throw new ApiError(409, 'LISTED_FOR_SALE', 'This NFT is for sale on the marketplace: buy or bid there.', { listingId });

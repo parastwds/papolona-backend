@@ -9,9 +9,10 @@ const adoption = require('../adoption/adoption.service');
 
 /**
  * Member profiles, opened from search in Discover. Anyone signed in sees a member's name, photo, bio,
- * country, membership and how many readings and NFTs they have. The readings and NFTs themselves stay
- * locked until the member approves the viewer's request to see them. A member never sees the profile of
- * someone who has blocked them.
+ * country, membership, how many readings they have, and every emblem set they hold (their NFTs among
+ * them): emblems are public. What stays locked until the member approves the viewer's request is the
+ * words: their readings' questions and interpretations. A member never sees the profile of someone who
+ * has blocked them.
  */
 
 const MEMBERSHIP_TITLES = { explorer: 'Explorer', creator: 'Creator', collector: 'Collector' };
@@ -47,8 +48,9 @@ async function reachableMember(viewer, id) {
 }
 
 /**
- * A member's profile: { member, stats, access, dm, blocked, readings?, nfts? }. readings and nfts are there
- * only for the member themself and viewers they approved.
+ * A member's profile: { member, stats, access, dm, blocked, emblems, nfts, adoptable, myOffers, readings? }.
+ * emblems (every set with an emblem earned, NFTs included), nfts and adoptable (open to adoption) are
+ * public; readings only for the member themself and viewers they approved.
  */
 async function profile(viewer, id) {
   const user = await reachableMember(viewer, id);
@@ -68,11 +70,25 @@ async function profile(viewer, id) {
   }
   // A Creator's art for sale is public: anyone who can see the profile can buy an edition.
   const artworks = await art.byCreator(viewer, id);
-  // Series whose 30-day protection has ended unconverted: their emblems are public, their readings not.
-  const adoptable = await adoption.openOnProfile(id);
+  // Emblems are public: every set with an emblem earned. Their readings are not.
+  const [owned, adoptable] = await Promise.all([series.list(id), adoption.openOnProfile(id)]);
+  const emblems = owned.filter((s) => s.revealedCount > 0 && s.artworkKey !== series.NO_ARTWORK);
+  const nfts = emblems.filter((s) => s.convertedAt);
   const result = {
     art: artworks,
+    emblems,
+    nfts,
     adoptable,
+    // The viewer's own offers waiting on these NFTs: { [seriesId]: { id, amount } }.
+    myOffers:
+      id === viewer.id
+        ? {}
+        : Object.fromEntries(
+            Object.entries(await db.offers.pendingByBuyer(viewer.id, nfts.map((s) => s.id))).map(([sid, o]) => [
+              sid,
+              { id: o.id, amount: o.amount },
+            ]),
+          ),
     member: {
       ...publicUser({ id: user.id, name: user.name, avatarUrl: user.profile.avatarUrl }),
       bio: user.profile.bio ?? '',
@@ -86,8 +102,7 @@ async function profile(viewer, id) {
     blocked: blocks.byX ? 'by_me' : null,
   };
   if (!open) return result;
-  const [readings, owned] = await Promise.all([db.members.readings(id), db.series.list(id)]);
-  const nfts = owned.filter((s) => s.convertedAt);
+  const readings = await db.members.readings(id);
   return {
     ...result,
     readings: readings.map((r) => ({
@@ -98,17 +113,6 @@ async function profile(viewer, id) {
       coherent: r.verdict === 'pass',
       interpretation: r.interpretation ?? '',
     })),
-    nfts: await series.withBadges(nfts),
-    // The viewer's own offers waiting on these NFTs: { [seriesId]: { id, amount } }.
-    myOffers:
-      id === viewer.id
-        ? {}
-        : Object.fromEntries(
-            Object.entries(await db.offers.pendingByBuyer(viewer.id, nfts.map((s) => s.id))).map(([sid, o]) => [
-              sid,
-              { id: o.id, amount: o.amount },
-            ]),
-          ),
   };
 }
 

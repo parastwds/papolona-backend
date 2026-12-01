@@ -14,7 +14,7 @@ const get = (p, path) => api().get(`/api/v1/members${path}`).set(bearer(p.token)
 const post = (p, path) => api().post(`/api/v1/members${path}`).set(bearer(p.token));
 
 describe('member profiles', () => {
-  test('anyone sees the profile; readings and NFTs stay locked until the member approves', async () => {
+  test('anyone sees the profile and its emblems; readings stay locked until the member approves', async () => {
     const ada = await person('Ada Lovelace');
     const grace = await person('Grace Hopper');
     await db.testing.addPassedReadings(ada.id, 2);
@@ -27,7 +27,8 @@ describe('member profiles', () => {
       dm: { state: 'none', threadId: null },
     });
     expect(locked.readings).toBeUndefined();
-    expect(locked.nfts).toBeUndefined();
+    // Emblems are public.
+    expect(locked).toMatchObject({ emblems: [], nfts: [], adoptable: [] });
 
     // Her own profile is open to her.
     const own = (await get(ada, `/${ada.id}`)).body.data;
