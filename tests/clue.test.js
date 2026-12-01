@@ -101,7 +101,7 @@ describe('POST /clue-string', () => {
     expect((await generate(tokens.accessToken)).status).toBe(201);
   });
 
-  test('returns six uppercase letters with the question, and three attempts to interpret them', async () => {
+  test('returns six uppercase letters with the question, and one judgement to interpret them', async () => {
     const { tokens } = await registerUser();
     const res = await generate(tokens.accessToken, `  ${QUESTION}  `);
     expect(res.status).toBe(201);
@@ -114,13 +114,15 @@ describe('POST /clue-string', () => {
       deadlineAt: expect.any(String),
       expired: false,
       attempts: 0,
-      attemptsLeft: 3,
-      maxAttempts: 3,
+      attemptsLeft: 1,
+      maxAttempts: 1,
       promptAvailableAt: expect.any(String),
       ratings: null,
       seriesId: null,
       tileIndex: null,
       prompt: null,
+      failedAt: null,
+      passedOnContest: false,
       contest: null,
       canContest: false,
       series: null,
@@ -193,13 +195,15 @@ describe('GET /clue-string', () => {
       deadlineAt: expect.any(String),
       expired: false,
       attempts: 0,
-      attemptsLeft: 3,
-      maxAttempts: 3,
+      attemptsLeft: 1,
+      maxAttempts: 1,
       promptAvailableAt: expect.any(String),
       ratings: null,
       seriesId: null,
       tileIndex: null,
       prompt: null,
+      failedAt: null,
+      passedOnContest: false,
       contest: null,
       canContest: false,
     });
@@ -231,7 +235,7 @@ describe('GET /clue-string/history', () => {
       'Question number 3?',
       'Question number 2?',
     ]);
-    expect(Object.keys(first.body.data.readings[0]).sort()).toEqual(['attempts', 'attemptsLeft', 'canContest', 'clue', 'contest', 'deadlineAt', 'expired', 'generatedAt', 'id', 'interpretation', 'maxAttempts', 'prompt', 'promptAvailableAt', 'question', 'ratings', 'seriesId', 'tileIndex']);
+    expect(Object.keys(first.body.data.readings[0]).sort()).toEqual(['attempts', 'attemptsLeft', 'canContest', 'clue', 'contest', 'deadlineAt', 'expired', 'failedAt', 'generatedAt', 'id', 'interpretation', 'maxAttempts', 'passedOnContest', 'prompt', 'promptAvailableAt', 'question', 'ratings', 'seriesId', 'tileIndex']);
     expect(first.body.data.nextCursor).toBe(first.body.data.readings[2].id);
 
     const second = (await history(tokens.accessToken, `?limit=3&before=${first.body.data.nextCursor}`)).body.data;
@@ -404,39 +408,52 @@ describe('POST /clue-string/:id/interpretation', () => {
     expect(history.body.data.readings[0].interpretation.verdict).toBe('pass');
   });
 
-  test('a fail is saved with feedback and does not count; it may be resubmitted three times in all, then the reading is closed', async () => {
+  test('a fail is saved with feedback and does not count; it closes the reading at once, labelled failed', async () => {
     const { tokens } = await registerUser();
     const draw = (await generate(tokens.accessToken)).body.data;
+    expect(draw).toMatchObject({ attemptsLeft: 1, maxAttempts: 1, failedAt: null, contest: null, canContest: false });
     judgeReply = failReply;
 
     const res = await interpret(tokens.accessToken, draw.id, { text: 'I just feel good about today, nothing more.', source: 'text' });
     expect(res.status).toBe(201);
     expect(res.body.data.reading.interpretation).toMatchObject({ verdict: 'fail', parts: [], feedback: 'You never used the clue letters.' });
-    expect(res.body.data.reading).toMatchObject({ attempts: 1, attemptsLeft: 2, maxAttempts: 3 });
+    expect(res.body.data.reading).toMatchObject({
+      attempts: 1,
+      attemptsLeft: 0,
+      failedAt: expect.any(String),
+      canContest: true,
+      contest: { attempts: 0, attemptsLeft: 3, maxAttempts: 3, until: expect.any(String), lastAt: null },
+    });
+    const until = new Date(res.body.data.reading.contest.until) - new Date(res.body.data.reading.failedAt);
+    expect(until).toBe(90 * 24 * 60 * 60 * 1000);
     expect(res.body.data.probation.readingsDone).toBe(0);
+    expect(res.body.data.series).toBeNull();
 
-    expect((await interpret(tokens.accessToken, draw.id)).body.data.reading).toMatchObject({ attempts: 2, attemptsLeft: 1 });
-    const last = (await interpret(tokens.accessToken, draw.id)).body.data;
-    expect(last.reading).toMatchObject({ attempts: 3, attemptsLeft: 0 });
-    expect(last.series).toBeNull();
+    // The Journal status and the readings list show it as contestable too.
+    expect((await status(tokens.accessToken)).body.data.lastClue).toMatchObject({
+      failedAt: expect.any(String),
+      canContest: true,
+      contest: { attemptsLeft: 3 },
+    });
+    const history = await api().get('/api/v1/clue-string/history').set(bearer(tokens.accessToken));
+    expect(history.body.data.readings[0]).toMatchObject({ failedAt: expect.any(String), canContest: true });
 
+    // No resubmitting in the Journal: it is judged again only by contesting it.
     judgeReply = passReply;
     const again = await interpret(tokens.accessToken, draw.id);
     expect(again.status).toBe(409);
     expect(again.body.error.code).toBe('NO_ATTEMPTS_LEFT');
-    expect(judgeCalls).toHaveLength(3);
+    expect(judgeCalls).toHaveLength(1);
     // The apprentice starts a new reading.
     expect((await status(tokens.accessToken)).body.data.canGenerate).toBe(true);
     expect((await generate(tokens.accessToken)).status).toBe(201);
   });
 
-  test('a reading not completed within 12 hours fails: no more attempts or prompts, and a new clue can be drawn', async () => {
+  test('a reading not completed within 12 hours fails: no judgement or prompts, nothing to contest, and a new clue can be drawn', async () => {
     const { tokens, user } = await registerUser();
     const draw = (await generate(tokens.accessToken)).body.data;
     expect(new Date(draw.deadlineAt) - new Date(draw.generatedAt)).toBe(12 * 60 * 60 * 1000);
 
-    judgeReply = failReply;
-    await interpret(tokens.accessToken, draw.id);
     await db.testing.backdateDraws(user.id, 12 * 60 * 60 * 1000);
 
     const late = await interpret(tokens.accessToken, draw.id);
@@ -444,10 +461,10 @@ describe('POST /clue-string/:id/interpretation', () => {
     expect(late.body.error.code).toBe('READING_EXPIRED');
     const prompted = await api().post(`/api/v1/clue-string/${draw.id}/prompt`).set(bearer(tokens.accessToken));
     expect(prompted.body.error.code).toBe('READING_EXPIRED');
-    expect(judgeCalls).toHaveLength(1);
+    expect(judgeCalls).toHaveLength(0);
 
     const { body } = await status(tokens.accessToken);
-    expect(body.data.lastClue).toMatchObject({ expired: true, attemptsLeft: 0 });
+    expect(body.data.lastClue).toMatchObject({ expired: true, attemptsLeft: 0, canContest: false, contest: null });
     expect(body.data.canGenerate).toBe(true);
     expect((await generate(tokens.accessToken)).status).toBe(201);
   });
@@ -460,57 +477,83 @@ describe('POST /clue-string/:id/interpretation', () => {
     expect((await generate(tokens.accessToken)).status).toBe(201);
   });
 
-  test('a reading that failed all three attempts can be contested once, by email to Papolona', async () => {
-    const { tokens } = await registerUser({ name: 'Cara Contest' });
+  test('a failed reading can be contested 3 times within 90 days: the AI judges it again, no email', async () => {
+    const { tokens, user } = await registerUser();
     const draw = (await generate(tokens.accessToken)).body.data;
-    const contest = (text) =>
-      api().post(`/api/v1/clue-string/${draw.id}/contest`).set(bearer(tokens.accessToken)).send({ text });
-    const why = 'Each bite comes from the clue string and together they answer my question.';
+    const contest = (id, text = 'Each bite comes from the clue string and together they answer my question.') =>
+      api().post(`/api/v1/clue-string/${id}/contest`).set(bearer(tokens.accessToken)).send({ text, source: 'text' });
+
+    // Not before it has failed.
+    expect((await contest(draw.id)).body.error.code).toBe('CANNOT_CONTEST');
     judgeReply = failReply;
-
-    // Not while attempts are left.
-    const first = await interpret(tokens.accessToken, draw.id);
-    expect(first.body.data.reading).toMatchObject({ canContest: false, contest: null });
-    expect((await contest(why)).body.error.code).toBe('CANNOT_CONTEST');
     await interpret(tokens.accessToken, draw.id);
-    const last = await interpret(tokens.accessToken, draw.id);
-    expect(last.body.data.reading).toMatchObject({ attemptsLeft: 0, canContest: true });
+    // A newer reading does not stop it: any failed reading of theirs can be contested.
+    const late = (await generate(tokens.accessToken)).body.data;
 
-    expect((await contest('too short')).status).toBe(400);
+    expect((await contest(draw.id, 'short')).status).toBe(400);
     const { outbox } = require('../src/utils/mailer');
-    const before = outbox.length;
-    const sent = await contest(why);
-    expect(sent.status).toBe(201);
-    expect(sent.body.data).toMatchObject({ canContest: false, contest: { text: why, at: expect.any(String) } });
-    const mail = outbox.slice(before).find((m) => /^Judgement contested/.test(m.subject));
-    expect(mail.subject).toContain(draw.clue);
-    expect(mail.text).toContain(why);
-    expect(mail.text).toContain('Cara Contest');
+    const mails = outbox.length;
+    const first = await contest(draw.id);
+    expect(first.status).toBe(201);
+    expect(first.body.data.reading).toMatchObject({
+      interpretation: { verdict: 'fail' },
+      canContest: true,
+      contest: { attempts: 1, attemptsLeft: 2, lastAt: expect.any(String) },
+    });
+    await contest(draw.id);
+    const third = await contest(draw.id);
+    expect(third.body.data.reading).toMatchObject({ canContest: false, contest: { attempts: 3, attemptsLeft: 0 } });
+    const fourth = await contest(draw.id);
+    expect(fourth.status).toBe(409);
+    expect(fourth.body.error.code).toBe('CANNOT_CONTEST');
+    expect(judgeCalls).toHaveLength(4);
+    expect(outbox.length).toBe(mails);
 
-    // Once only; and not someone else's reading.
-    expect((await contest(why)).body.error.code).toBe('ALREADY_CONTESTED');
+    // Past 90 days: closed for good.
+    await interpret(tokens.accessToken, late.id);
+    await db.testing.backdateDraws(user.id, 91 * 24 * 60 * 60 * 1000);
+    await db.testing.backdateFailures(user.id, 91 * 24 * 60 * 60 * 1000);
+    const tooLate = await contest(late.id);
+    expect(tooLate.status).toBe(409);
+
+    // Not someone else's reading.
     const other = await registerUser();
     const theirs = await api()
       .post(`/api/v1/clue-string/${draw.id}/contest`)
       .set(bearer(other.tokens.accessToken))
-      .send({ text: why });
+      .send({ text: 'Each bite comes from the clue string and together they answer it.', source: 'text' });
     expect(theirs.status).toBe(404);
   });
 
-  test('a resubmitted pass counts; a passed reading cannot be judged again', async () => {
+  test('a contest that passes makes it a passed reading: it counts, and cannot be judged again', async () => {
     const { tokens } = await registerUser();
     const draw = (await generate(tokens.accessToken)).body.data;
     judgeReply = failReply;
     await interpret(tokens.accessToken, draw.id);
 
     judgeReply = passReply;
-    const res = await interpret(tokens.accessToken, draw.id);
-    expect(res.body.data.reading).toMatchObject({ attempts: 2, attemptsLeft: 0, interpretation: { verdict: 'pass' } });
+    const res = await api()
+      .post(`/api/v1/clue-string/${draw.id}/contest`)
+      .set(bearer(tokens.accessToken))
+      .send({ text: 'XL is excel, IT is the thing, HF is half: excel at half the thing.', source: 'voice' });
+    expect(res.status).toBe(201);
+    expect(res.body.data.reading).toMatchObject({
+      interpretation: { verdict: 'pass' },
+      attempts: 2,
+      attemptsLeft: 0,
+      expired: false,
+      failedAt: expect.any(String),
+      passedOnContest: true,
+      canContest: false,
+      contest: { attempts: 1, attemptsLeft: 0 },
+    });
     expect(res.body.data.probation.readingsDone).toBe(1);
 
-    const again = await interpret(tokens.accessToken, draw.id);
-    expect(again.status).toBe(409);
-    expect(again.body.error.code).toBe('ALREADY_JUDGED');
+    const again = await api()
+      .post(`/api/v1/clue-string/${draw.id}/contest`)
+      .set(bearer(tokens.accessToken))
+      .send({ text: 'XL is excel, IT is the thing, HF is half: excel at half the thing.', source: 'text' });
+    expect(again.body.error.code).toBe('CANNOT_CONTEST');
   });
 
   test('only the latest clue can be interpreted, and only your own', async () => {
@@ -718,7 +761,7 @@ describe('POST /clue-string/:id/prompt', () => {
     });
   });
 
-  test('the options open five minutes after the draw; a failed reading may be prompted before it is resubmitted', async () => {
+  test('the options open five minutes after the draw; a failed reading may be prompted to contest it', async () => {
     PROMPT_TIMING.delayMinutes = 5;
     const { tokens } = await registerUser();
     const draw = (await generate(tokens.accessToken)).body.data;

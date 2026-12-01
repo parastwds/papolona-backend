@@ -211,6 +211,20 @@
       "when": 1795861317347,
       "tag": "0029_creative_investor",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796021456443,
+      "tag": "0030_reading_contests",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796110362485,
+      "tag": "0031_adoption",
+      "breakpoints": true
     }
   ]
 }

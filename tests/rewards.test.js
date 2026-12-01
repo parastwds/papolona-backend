@@ -118,7 +118,7 @@ describe('rewards', () => {
     expect(wall.tiles.map((t) => t.id)).toEqual([triple.id]);
   });
 
-  test('publishing: completed series only, free, once, then on the wall with its meanings', async () => {
+  test('publishing: completed series only, free, once, then on the wall (its meanings for its owner)', async () => {
     const { token, userId } = await member('Ada Lovelace');
     await api().post('/api/v1/series').set(bearer(token)).send({ length: 12 });
     const { series: active } = await reading(token);
@@ -145,9 +145,13 @@ describe('rewards', () => {
     expect(wall.tiles[0].badges).toEqual([]);
     expect(wall.nextBefore).toBeNull();
 
+    // Another member sees the emblems and the overall judgement; the readings stay the owner's.
     const opened = (await api().get(`/api/v1/artwork/wall/${active.id}`).set(bearer(viewer.token))).body.data;
-    expect(opened.readings).toHaveLength(12);
-    expect(opened.readings[0]).toMatchObject({ clue: expect.any(String), parts: [{ part: 'HELL', meaning: 'A hard place.' }] });
+    expect(opened).toMatchObject({ readings: [], readingsHidden: true, judgement: { passed: 12, passedOnContest: 0 } });
+    const own = (await api().get(`/api/v1/artwork/wall/${active.id}`).set(bearer(token))).body.data;
+    expect(own.readingsHidden).toBe(false);
+    expect(own.readings).toHaveLength(12);
+    expect(own.readings[0]).toMatchObject({ clue: expect.any(String), parts: [{ part: 'HELL', meaning: 'A hard place.' }] });
 
     const gallery = (await api().get(`/api/v1/artwork/members/${userId}`).set(bearer(viewer.token))).body.data;
     expect(gallery.member.name).toBe('Ada L.');

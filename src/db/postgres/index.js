@@ -23,6 +23,7 @@ const { billing } = require('./billing');
 const { retreat } = require('./retreat');
 const { dms } = require('./dms');
 const { members } = require('./members');
+const { adoption } = require('./adoption');
 const testing = require('./testing');
 
 const hostOf = (url) => {
@@ -92,5 +93,6 @@ module.exports = {
   retreat,
   dms,
   members,
+  adoption,
   testing,
 };

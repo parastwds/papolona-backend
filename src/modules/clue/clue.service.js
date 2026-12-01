@@ -9,7 +9,6 @@ const pennies = require('../pennies/pennies.service');
 const { isTimeZone, partsInZone, zonedToUtc } = require('../../utils/zonedTime');
 const ApiError = require('../../utils/ApiError');
 const logger = require('../../utils/logger');
-const { sendMail } = require('../../utils/mailer');
 
 const CLUE_LENGTH = 6;
 // A random byte is an ASCII letter 52 times in 256 (~20%), so a 20-byte ANU response gives
@@ -72,9 +71,10 @@ async function drawLetters() {
 
 const HISTORY_PAGE_SIZE = 20;
 
-// A reading's interpretation is judged at most this many times: a fail may be reviewed and resubmitted
-// until then. Past that the reading is closed, and a member's series it belonged to has failed.
-const MAX_READING_ATTEMPTS = 3;
+// A reading is judged once: a fail closes it at once, labelled failed, and a member's series it belonged to
+// fails with it. It may then be contested: reworked and judged again by the AI, up to CONTEST_ATTEMPTS
+// times within CONTEST_WINDOW_DAYS of failing (see contest).
+const MAX_READING_ATTEMPTS = 1;
 // A reading must be completed (passed) within READING_WINDOW_HOURS of its draw, or it fails.
 const windowMs = () => env.READING_WINDOW_HOURS * 60 * 60 * 1000;
 const deadlineOf = (draw) => new Date(new Date(draw.generatedAt).getTime() + windowMs());
@@ -116,85 +116,96 @@ const toPublicDraw = (draw) =>
         tileIndex: draw.tileIndex ?? null,
         // The splits offered when the user tapped the clue for a prompt; null if they never did.
         prompt: draw.prompt ?? null,
-        // The user's contest of a failed judgement ({ text, at }), and whether they may still send one.
-        contest: draw.contest ?? null,
+        // When it failed (null if it never did; kept if a contest then passed it), and its contests:
+        // { attempts, attemptsLeft, maxAttempts, until, lastAt }, null for a reading that never failed.
+        // passedOnContest: a failed reading a contest made a pass.
+        failedAt: draw.failedAt ?? null,
+        contest: contestOf(draw),
         canContest: canContest(draw),
+        passedOnContest: passed(draw) && (draw.contestAttempts ?? 0) > 0,
+      }
+    : null;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Until when a failed reading may be contested: CONTEST_WINDOW_DAYS after it failed. */
+const contestUntil = (draw) =>
+  draw.failedAt ? new Date(new Date(draw.failedAt).getTime() + env.CONTEST_WINDOW_DAYS * DAY_MS) : null;
+
+/**
+ * Whether a reading may be contested now: it is still a fail (judged and closed), within CONTEST_WINDOW_DAYS
+ * of failing, with a contest left. A reading that ran out of time without being judged has nothing to
+ * contest.
+ */
+function canContest(draw, now = new Date()) {
+  if (!draw.failedAt || draw.interpretation?.verdict !== 'fail') return false;
+  if ((draw.contestAttempts ?? 0) >= env.CONTEST_ATTEMPTS) return false;
+  return now < contestUntil(draw);
+}
+
+/** The contests of a reading that failed, for the app; null if it never failed. */
+const contestOf = (draw) =>
+  draw.failedAt
+    ? {
+        attempts: draw.contestAttempts ?? 0,
+        attemptsLeft: passed(draw) ? 0 : Math.max(0, env.CONTEST_ATTEMPTS - (draw.contestAttempts ?? 0)),
+        maxAttempts: env.CONTEST_ATTEMPTS,
+        until: contestUntil(draw),
+        lastAt: draw.contestedAt ?? null,
       }
     : null;
 
 /**
- * A reading may be contested once it has failed all MAX_READING_ATTEMPTS judgements, within
- * CONTEST_WINDOW_DAYS of its last judgement, and only once.
+ * Contests a failed reading: the member's reworked interpretation is judged again by the AI. Up to
+ * CONTEST_ATTEMPTS times, within CONTEST_WINDOW_DAYS of failing; any of the user's readings, not only the
+ * latest. A pass makes it a passed reading in every way: it counts toward the apprenticeship, and in a
+ * series it earns its emblem (see series.onContestPassed). Nothing is used if the judge can't be reached.
+ * Resolves to { reading, series, probation }. 404 READING_NOT_FOUND, 409 CANNOT_CONTEST.
  */
-function canContest(draw, now = new Date()) {
-  const judged = draw.interpretation;
-  if (!judged || judged.verdict !== 'fail' || draw.contest) return false;
-  if ((draw.attempts ?? 0) < MAX_READING_ATTEMPTS) return false;
-  const judgedAt = judged.judgedAt ? new Date(judged.judgedAt).getTime() : now.getTime();
-  return now.getTime() - judgedAt <= env.CONTEST_WINDOW_DAYS * 24 * 60 * 60 * 1000;
-}
-
-/** Who reads contests: CONTEST_EMAIL, else the SMTP account, else MAIL_FROM. */
-function contestInbox() {
-  if (env.CONTEST_EMAIL) return env.CONTEST_EMAIL;
-  if (env.SMTP_USER && env.SMTP_USER.includes('@')) return env.SMTP_USER;
-  const match = env.MAIL_FROM.match(/<([^>]+)>/);
-  return (match ? match[1] : env.MAIL_FROM).trim();
-}
-
-/** The email Papolona gets for a contest: who, the reading in full, the judge's verdict and the member's case. */
-const contestMail = (user, draw, text) => ({
-  subject: `Judgement contested: ${draw.clue} by ${user.name}`,
-  text: [
-    `${user.name} (${user.email}) contests the judgement on a reading that failed all ${MAX_READING_ATTEMPTS} attempts.`,
-    '',
-    `Question: ${draw.question || '(left blank)'}`,
-    `Clue string: ${draw.clue}`,
-    `Drawn: ${new Date(draw.generatedAt).toUTCString()}`,
-    '',
-    'Their last interpretation:',
-    draw.interpretation?.text ?? '',
-    '',
-    "Papolona's judgement (not coherent):",
-    draw.interpretation?.feedback ?? '',
-    '',
-    'Why they contest it:',
-    text,
-    '',
-    `Reading id: ${draw.id}`,
-    'Reply to this email to answer them.',
-  ].join('\n'),
-});
-
-/**
- * The user contests the judgement on one of their readings that failed all its attempts: their case is
- * emailed to Papolona (CONTEST_EMAIL) with the reading in full. Once per reading, within
- * CONTEST_WINDOW_DAYS. Resolves to the reading.
- */
-async function contest(user, drawId, { text }) {
+async function contest(user, drawId, { text, source }) {
   const draw = await db.clueDraws.findOwn(user.id, drawId);
   if (!draw) throw ApiError.notFound('READING_NOT_FOUND', 'Reading not found.');
-  if (draw.contest) throw ApiError.conflict('ALREADY_CONTESTED', 'You have already contested this judgement.');
   if (!canContest(draw)) {
-    throw ApiError.conflict(
-      'CANNOT_CONTEST',
-      `Only a reading that failed all ${MAX_READING_ATTEMPTS} attempts can be contested, within ${env.CONTEST_WINDOW_DAYS} days.`,
-    );
+    const reason = !draw.failedAt || draw.interpretation?.verdict !== 'fail'
+      ? 'Only a failed reading can be contested.'
+      : (draw.contestAttempts ?? 0) >= env.CONTEST_ATTEMPTS
+      ? `This reading has been contested ${env.CONTEST_ATTEMPTS} times, the most allowed.`
+      : `A failed reading can be contested within ${env.CONTEST_WINDOW_DAYS} days.`;
+    throw ApiError.conflict('CANNOT_CONTEST', reason);
   }
-  const saved = await db.clueDraws.saveContest(user.id, drawId, {
-    text,
-    contestedAt: new Date(),
-    minAttempts: MAX_READING_ATTEMPTS,
+
+  const { verdict, parts, feedback, eeriness, satisfaction, model } = await judgeAi.judge({
+    question: draw.question,
+    clue: draw.clue,
+    interpretation: text,
   });
-  // A second tap got there first.
-  if (!saved) throw ApiError.conflict('ALREADY_CONTESTED', 'You have already contested this judgement.');
-  await sendMail({ to: contestInbox(), ...contestMail(user, saved, text) }).catch((err) =>
-    logger.error(`Contest mail for reading ${drawId} failed`, err),
-  );
-  return toPublicDraw(saved);
+  const now = new Date();
+  const saved = await db.clueDraws.saveContest(user.id, drawId, {
+    contestAttempts: draw.contestAttempts ?? 0,
+    text,
+    source,
+    verdict,
+    parts,
+    feedback,
+    eeriness,
+    satisfaction,
+    model,
+    judgedAt: now,
+  });
+  // Another request judged this contest first.
+  if (!saved) throw ApiError.conflict('ALREADY_JUDGED', 'This contest has already been judged.');
+
+  let progress = null;
+  let tileIndex = null;
+  if (verdict === 'pass') {
+    ({ series: progress, tileIndex } = await series.onContestPassed(user.id, saved, now));
+  }
+  return {
+    reading: toPublicDraw({ ...saved, tileIndex: tileIndex ?? saved.tileIndex }),
+    series: progress,
+    probation: await users.getProbation(await db.users.findById(user.id)),
+  };
 }
 
-// Prompts a month: generous while learning, fewer once the member is tuned in. Working without them is best.
 const PROMPTS_PER_MONTH = { apprentice: 90, member: 30 };
 
 /** The user's prompt month, from the 1st in their time zone (UTC without one): { from, to }. */
@@ -235,10 +246,9 @@ async function listHistory(userId, { before, limit = HISTORY_PAGE_SIZE }) {
 
 /**
  * The user's interpretation of their latest clue, judged by the AI. A pass is one more reading toward
- * graduation. A fail may be reviewed and resubmitted, up to MAX_READING_ATTEMPTS judgements in all, or left
- * for a new reading. Not after READING_WINDOW_HOURS from the draw (409 READING_EXPIRED): the reading has failed. When the last attempt fails the reading is closed: an apprentice starts a new reading,
- * and a member's series it was drawn in has failed. Nothing is saved (no attempt used) if the judge can't be
- * reached, so they can retry.
+ * graduation. A fail closes the reading, labelled failed (a member's series it was drawn in fails too); it
+ * can then be contested (see contest). Not after READING_WINDOW_HOURS from the draw (409 READING_EXPIRED):
+ * the reading has failed. Nothing is saved if the judge can't be reached, so they can retry.
  */
 async function interpret(userId, drawId, { text, source }) {
   const latest = await db.clueDraws.latestForUser(userId);
@@ -250,7 +260,7 @@ async function interpret(userId, drawId, { text, source }) {
   }
   if (isExpired(latest)) throw readingExpired();
   if (attemptsLeft(latest) <= 0) {
-    throw ApiError.conflict('NO_ATTEMPTS_LEFT', `This reading has used all ${MAX_READING_ATTEMPTS} attempts. Start a new reading.`);
+    throw ApiError.conflict('NO_ATTEMPTS_LEFT', 'This reading has been judged. Contest it, or start a new reading.');
   }
 
   const { verdict, parts, feedback, eeriness, satisfaction, model } = await judgeAi.judge({
@@ -289,22 +299,25 @@ async function interpret(userId, drawId, { text, source }) {
 /**
  * A prompt: a few ways to split the clue, for the user to choose from. They open PROMPT_TIMING after the
  * draw (409 PROMPT_NOT_YET before that; the app opens them by itself then if nothing is written). One prompt
- * per clue, on the latest clue before it passes (a failed one may be prompted before it is resubmitted);
+ * per clue, on the latest clue before it is judged, or on a failed reading that can still be contested;
  * asking again shows the same choices without using another. Each new
  * prompt counts against the monthly allowance (409 NO_PROMPTS_LEFT once it is used up). Nothing is used if
  * the AI can't be reached. Returns { reading, prompts }.
  */
 async function prompt(userId, drawId) {
-  const latest = await db.clueDraws.latestForUser(userId);
+  // A failed reading that can still be contested may be prompted too, to rework it.
+  const own = await db.clueDraws.findOwn(userId, drawId);
+  const contestable = !!own && canContest(own);
+  const latest = contestable ? own : await db.clueDraws.latestForUser(userId);
   if (!latest || latest.id !== drawId) {
     throw ApiError.conflict('READING_CLOSED', 'Only your latest clue can be prompted.');
   }
   if (passed(latest)) {
     throw ApiError.conflict('ALREADY_JUDGED', 'This clue has already passed.');
   }
-  if (isExpired(latest)) throw readingExpired();
-  if (attemptsLeft(latest) <= 0) {
-    throw ApiError.conflict('NO_ATTEMPTS_LEFT', `This reading has used all ${MAX_READING_ATTEMPTS} attempts.`);
+  if (!contestable && isExpired(latest)) throw readingExpired();
+  if (!contestable && attemptsLeft(latest) <= 0) {
+    throw ApiError.conflict('NO_ATTEMPTS_LEFT', 'This reading has been judged. Contest it, or start a new reading.');
   }
   const user = await db.users.findById(userId);
   if (latest.prompt) {
@@ -337,7 +350,7 @@ async function prompt(userId, drawId) {
     return result;
   });
   // Another request prompted it first (or it passed meanwhile): show what is there now.
-  const reading = saved ?? (await db.clueDraws.latestForUser(userId));
+  const reading = saved ?? (await db.clueDraws.findOwn(userId, drawId));
   if (!saved && reading?.interpretation?.verdict === 'pass') {
     throw ApiError.conflict('ALREADY_JUDGED', 'This clue has already passed.');
   }

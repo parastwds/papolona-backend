@@ -124,6 +124,17 @@ const toPublicSale = (sale) =>
     seller: shortName(sale.sellerName),
   };
 
+/**
+ * When a completed emblem series stops being protected and opens to adoption (see adoption), or null:
+ * practice series, unfinished ones, converted ones and ones bought from others have no protection.
+ */
+function protectionEnds(series) {
+  if (!series || series.status !== 'completed' || !series.completedAt || series.convertedAt) return null;
+  if (!optionFor(series.length)?.nftEligible) return null;
+  if (series.creatorId && series.creatorId !== series.userId) return null;
+  return new Date(new Date(series.completedAt).getTime() + env.ADOPTION_PROTECTION_DAYS * 24 * HOUR);
+}
+
 const toPublicSeries = (series, badges = [], listing = null, lastSale = null) =>
   series && {
     id: series.id,
@@ -156,6 +167,10 @@ const toPublicSeries = (series, badges = [], listing = null, lastSale = null) =>
     listing: toPublicListing(listing),
     // Its latest marketplace sale, if it has changed hands.
     lastSale: toPublicSale(lastSale),
+    // Unconverted: protected until then, after which Collectors may adopt it (null when it can't be).
+    protectedUntil: protectionEnds(series),
+    // Adopted by its owner from its maker, for its conversion fee.
+    adoptedAt: series.adoptedAt ?? null,
   };
 
 /** Many series for the app, each with its badges and open listing. */
@@ -290,6 +305,18 @@ async function onJudged(userId, draw, { outOfAttempts = false, member = false } 
   return { series: await withBadgesOne(await db.series.findById(userId, draw.seriesId)), tileIndex: null };
 }
 
+/**
+ * Called once a failed reading passes on contest. In a series it now counts as the pass it is: its tile is
+ * revealed (completing the series with its last), and a failed series is failed no more (active again, or
+ * unfinished when another series has been started since). Resolves to { series, tileIndex } like onJudged.
+ */
+async function onContestPassed(userId, draw, now = new Date()) {
+  if (!draw.seriesId) return { series: null, tileIndex: null };
+  const restored = await db.series.restoreWithPass(draw.seriesId, draw.id, now);
+  if (restored) return { series: await withBadgesOne(restored.series), tileIndex: restored.tileIndex };
+  return { series: await withBadgesOne(await db.series.findById(userId, draw.seriesId)), tileIndex: null };
+}
+
 /** The user's own series, or 404. */
 async function ownSeries(userId, id) {
   const series = await db.series.findById(userId, id);
@@ -308,8 +335,8 @@ const toPayment = (p) => ({
 });
 
 /**
- * Places a completed emblem series on the collective artwork, free. Its readings' meanings become visible
- * to everyone. Putting an NFT up for sale does this by itself; app builds from before still call it.
+ * Places a completed emblem series on the collective artwork, free: its emblems and overall judgement are
+ * seen by everyone, its readings only by those adoption allows (see adoption.service). Putting an NFT up for sale does this by itself; app builds from before still call it.
  * Resolves to { series, payment: null }.
  */
 async function publish(user, id, now = new Date()) {
@@ -439,6 +466,8 @@ module.exports = {
   seriesForNewDraw,
   recordDraw,
   onJudged,
+  onContestPassed,
   toPublicSeries,
   shuffledTiles,
+  protectionEnds,
 };

@@ -6,6 +6,7 @@ const { users, journalEntries, passwordResets, pendingChanges, clueDraws, nftSer
 
 // Everything a test creates; the seeded questionnaire and app config are kept.
 const USER_DATA = [
+  'adoption_requests',
   'profile_access',
   'dm_messages',
   'dm_threads',
@@ -109,6 +110,30 @@ module.exports = {
     assertTest();
     await db().execute(
       sql`update clue_draws set generated_at = generated_at - (${ms} * interval '1 millisecond') where user_id = ${userId}`,
+    );
+  },
+
+  /** Moves the series' completion back by `ms` (its protection from adoption ends sooner). */
+  async backdateCompletion(seriesId, ms) {
+    assertTest();
+    await db().execute(
+      sql`update nft_series set completed_at = completed_at - (${ms} * interval '1 millisecond') where id = ${seriesId}`,
+    );
+  },
+
+  /** Moves the adoption requests on a series back by `ms` (their answer time runs out sooner). */
+  async backdateAdoptionRequests(seriesId, ms) {
+    assertTest();
+    await db().execute(
+      sql`update adoption_requests set expires_at = expires_at - (${ms} * interval '1 millisecond'), created_at = created_at - (${ms} * interval '1 millisecond') where series_id = ${seriesId}`,
+    );
+  },
+
+  /** Moves the user's failed readings' failure (and judgement) back by `ms`. */
+  async backdateFailures(userId, ms) {
+    assertTest();
+    await db().execute(
+      sql`update clue_draws set failed_at = failed_at - (${ms} * interval '1 millisecond'), judged_at = judged_at - (${ms} * interval '1 millisecond') where user_id = ${userId} and failed_at is not null`,
     );
   },
 

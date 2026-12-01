@@ -291,6 +291,12 @@ const nftSeries = pgTable(
     // Converted into an NFT (a paid conversion, demo payments for now), or null.
     convertedAt: at('converted_at'),
     conversionPaymentId: uuid('conversion_payment_id').references(() => payments.id, { onDelete: 'set null' }),
+    // Adopted: a Collector paid its conversion fee after its maker's protection ended (see adoption), and
+    // from whom. The maker stays creator_id and earns a founder's royalty on its later sales.
+    adoptedAt: at('adopted_at'),
+    adoptedFrom: uuid('adopted_from').references(() => users.id, { onDelete: 'set null' }),
+    // When its maker was told its protection is about to end (once).
+    protectionRemindedAt: at('protection_reminded_at'),
     // Its reference number: a running number across Papolona, and the membership it was made under
     // (EX Explorer, CR Creator, CO Collector, UN Universal, ME a member from before memberships existed).
     // Shown as e.g. CR3-00042 (membership, level, number).
@@ -323,15 +329,20 @@ const clueDraws = pgTable(
     generatedAt: at('generated_at').notNull(),
     nextAvailableAt: at('next_available_at').notNull(),
     // The user's interpretation of the clue and the AI judge's verdict on it (the latest attempt), all null
-    // until it is judged. A fail may be resubmitted until `attempts` reaches three. A pass is one day of probation.
+    // until it is judged. A fail closes the reading (failedAt) until a contest passes it. A pass is one day of probation.
     interpretation: text('interpretation'),
     interpretationSource: text('interpretation_source'),
     verdict: text('verdict'),
     // { parts: [{ part, meaning }], feedback, model } from the judge.
     judgement: jsonb('judgement'),
     judgedAt: at('judged_at'),
-    // How many times the interpretation has been judged.
+    // How many times the interpretation has been judged, contests included.
     attempts: integer('attempts').notNull().default(0),
+    // When the reading failed (its first fail closes it); kept if a contest later passes it.
+    failedAt: at('failed_at'),
+    // Contests: how many times a failed reading was reworked and judged again (CONTEST_ATTEMPTS at most,
+    // within CONTEST_WINDOW_DAYS of failedAt), and when the last one was.
+    contestAttempts: integer('contest_attempts').notNull().default(0),
     // When the "last hour to complete it" warning was emailed (null until then).
     deadlineWarnedAt: at('deadline_warned_at'),
     // How eerie (uncanny, synchronous) and how satisfying the reading felt, 1–10: rated by the user after
@@ -348,8 +359,7 @@ const clueDraws = pgTable(
     // One per clue (tapping again shows the same choices); each counts against the monthly allowance.
     prompt: jsonb('prompt'),
     promptedAt: at('prompted_at'),
-    // The user's contest of the judgement on a reading that failed all its attempts: why they think it is
-    // coherent, emailed to Papolona. One per reading.
+    // contestText: from when a contest was a message emailed to Papolona (no longer written).
     contestText: text('contest_text'),
     contestedAt: at('contested_at'),
   },
@@ -404,6 +414,8 @@ const PAYMENT_PURPOSES = [
   'penny_pack',
   // An edition of a Creator's own artwork (see creatorArtworks), paid in pennies.
   'art_edition',
+  // A Collector adopting another member's unconverted series: its conversion fee (see adoptionRequests).
+  'adoption',
 ];
 const PAYMENT_PROVIDERS = ['demo', 'pennies'];
 const PAYMENT_STATUSES = ['succeeded', 'failed', 'refunded'];
@@ -720,6 +732,9 @@ const PENNY_REASONS = [
   // An edition of a Creator's artwork: the buyer pays, the Creator gets their share.
   'art_edition',
   'art_sale',
+  // Adopting a series (its conversion fee), and the maker's founder's royalty when it later sells.
+  'adoption',
+  'royalty',
 ];
 const pennyTransactions = pgTable(
   'penny_transactions',
@@ -765,6 +780,33 @@ const nftOffers = pgTable(
     uniqueIndex('nft_offers_one_pending_idx').on(t.seriesId, t.buyerId).where(sql`${t.status} = 'pending'`),
     index('nft_offers_owner_idx').on(t.ownerId, t.status, t.createdAt),
     index('nft_offers_buyer_idx').on(t.buyerId, t.createdAt),
+  ],
+);
+
+// A Collector asking a member to reveal the readings of one of their unconverted series, once its 30-day
+// protection has ended. The owner has 24 hours (expires_at) to approve or deny; silence counts as no.
+// Once answered or expired, the Collector may adopt it for its conversion fee ('adopted'); the series' other
+// requests are then 'cancelled'. One request per Collector and series.
+const ADOPTION_STATUSES = ['pending', 'approved', 'denied', 'adopted', 'cancelled'];
+const adoptionRequests = pgTable(
+  'adoption_requests',
+  {
+    id: id(),
+    seriesId: uuid('series_id').notNull().references(() => nftSeries.id, { onDelete: 'cascade' }),
+    collectorId: uuid('collector_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    ownerId: uuid('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    status: text('status').notNull().default('pending'),
+    // Whether the owner let the Collector see the readings (kept after an adoption).
+    revealed: boolean('revealed').notNull().default(false),
+    expiresAt: at('expires_at').notNull(),
+    answeredAt: at('answered_at'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check('adoption_requests_status_check', oneOf(t.status, ADOPTION_STATUSES)),
+    uniqueIndex('adoption_requests_pair_idx').on(t.seriesId, t.collectorId),
+    index('adoption_requests_owner_idx').on(t.ownerId, t.status, t.createdAt),
+    index('adoption_requests_collector_idx').on(t.collectorId, t.createdAt),
   ],
 );
 
@@ -858,6 +900,7 @@ module.exports = {
   passwordResets,
   pendingChanges,
   questionnaireSubmissions,
+  adoptionRequests,
   legalAcceptances,
   appConfig,
   clueDraws,

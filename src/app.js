@@ -25,6 +25,7 @@ const communityRoutes = require('./modules/community/community.routes');
 const marketRoutes = require('./modules/market/market.routes');
 const dmsRoutes = require('./modules/dms/dms.routes');
 const membersRoutes = require('./modules/members/members.routes');
+const adoptionRoutes = require('./modules/adoption/adoption.routes');
 const adminRoutes = require('./modules/admin/admin.routes');
 
 function createApp() {
@@ -64,6 +65,7 @@ function createApp() {
   v1.use('/market', marketRoutes);
   v1.use('/dms', dmsRoutes);
   v1.use('/members', membersRoutes);
+  v1.use('/adoption', adoptionRoutes);
   v1.use('/community', communityRoutes);
   v1.use('/admin', adminRoutes);
   v1.use('/internal', cronRoutes); // scheduler-only, guarded by CRON_SECRET

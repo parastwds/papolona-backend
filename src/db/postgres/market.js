@@ -4,6 +4,7 @@ const { db } = require('./connection');
 const { nftBids: Bid, nftListings: L, nftSeries: S, payments: P, stoneOrders: O, users: U } = require('./schema');
 const { translateDuplicate } = require('./shared');
 const { spendIn, creditIn, pennyPayment } = require('./pennies');
+const { royaltyIn } = require('./adoption');
 
 const toListing = (row) =>
   row && {
@@ -159,7 +160,7 @@ const market = {
    * payment, the listing closed with the fee split, the NFT moved to them). Resolves to
    * { listing, payment, series, winnerId }, or null when it is not due (already settled, withdrawn, no bids).
    */
-  async settleAuction(id, { feePercent }, now = new Date()) {
+  async settleAuction(id, { feePercent, royaltyPercent = 0 }, now = new Date()) {
     return db().transaction(async (tx) => {
       const [row] = await tx
         .select()
@@ -181,8 +182,12 @@ const market = {
           ...pennyPayment(top.amountCents),
         })
         .returning();
-      if (top.amountCents - feeCents > 0) {
-        await creditIn(tx, row.sellerId, top.amountCents - feeCents, 'nft_sale', id, now);
+      // An adopted series pays its maker a founder's royalty out of the seller's share.
+      const [sold] = await tx.select().from(S).where(eq(S.id, row.seriesId));
+      const royaltyCents = await royaltyIn(tx, sold, top.amountCents, row.sellerId, royaltyPercent, id, now);
+      const proceedsCents = Math.max(0, top.amountCents - feeCents - royaltyCents);
+      if (proceedsCents > 0) {
+        await creditIn(tx, row.sellerId, proceedsCents, 'nft_sale', id, now);
       }
       const [listing] = await tx
         .update(L)
@@ -192,7 +197,7 @@ const market = {
           buyerId: top.bidderId,
           salePaymentId: paid.id,
           feeCents,
-          sellerProceedsCents: top.amountCents - feeCents,
+          sellerProceedsCents: proceedsCents,
           soldAt: now,
           updatedAt: now,
         })
@@ -315,7 +320,7 @@ const market = {
    * ended without bids. Resolves to { listing, payment, series }, or null when the listing is no longer
    * open (sold to someone else first, withdrawn, still in its auction, or won by a bidder).
    */
-  async buy(buyerId, id, { feePercent }, now = new Date()) {
+  async buy(buyerId, id, { feePercent, royaltyPercent = 0 }, now = new Date()) {
     return db().transaction(async (tx) => {
       const [row] = await tx
         .select()
@@ -337,8 +342,11 @@ const market = {
         .returning();
       // Paid in pennies (short of them, this throws and nothing changes hands); the seller gets their share.
       await spendIn(tx, buyerId, row.priceCents, 'nft_purchase', id, now);
-      if (row.priceCents - feeCents > 0) {
-        await creditIn(tx, row.sellerId, row.priceCents - feeCents, 'nft_sale', id, now);
+      const [sold] = await tx.select().from(S).where(eq(S.id, row.seriesId));
+      const royaltyCents = await royaltyIn(tx, sold, row.priceCents, row.sellerId, royaltyPercent, id, now);
+      const proceedsCents = Math.max(0, row.priceCents - feeCents - royaltyCents);
+      if (proceedsCents > 0) {
+        await creditIn(tx, row.sellerId, proceedsCents, 'nft_sale', id, now);
       }
       const [listing] = await tx
         .update(L)
@@ -347,7 +355,7 @@ const market = {
           buyerId,
           salePaymentId: paid.id,
           feeCents,
-          sellerProceedsCents: row.priceCents - feeCents,
+          sellerProceedsCents: proceedsCents,
           soldAt: now,
           updatedAt: now,
         })
@@ -367,7 +375,7 @@ const market = {
     const [row] = await db()
       .select({ at: max(P.createdAt) })
       .from(P)
-      .where(and(eq(P.userId, userId), eq(P.purpose, 'conversion'), eq(P.status, 'succeeded')));
+      .where(and(eq(P.userId, userId), inArray(P.purpose, ['conversion', 'adoption']), eq(P.status, 'succeeded')));
     return row?.at ? new Date(row.at) : null;
   },
 

@@ -26,13 +26,8 @@ const interpretSchema = z.object({
   source: z.enum(['text', 'voice']),
 });
 const readingParams = z.object({ id: s.id });
-const contestSchema = z.object({
-  text: z
-    .string({ error: 'Say why you believe your reading is coherent.' })
-    .trim()
-    .min(20, 'Say a little more about why you believe your reading is coherent.')
-    .max(3000),
-});
+// A contest is a reworked interpretation, judged again.
+const contestSchema = interpretSchema;
 const rating = z.coerce.number().int().min(1).max(10);
 // The app asks for satisfaction only (five stars, sent as 2–10); eeriness is optional and kept when left out.
 const ratingSchema = z.object({ eeriness: rating.optional(), satisfaction: rating });
@@ -101,9 +96,10 @@ router.post(
 );
 
 /**
- * POST /clue-string/:id/contest — { text }: contests the judgement on a reading that failed all three attempts,
- * within 90 days. Emailed to Papolona with the reading. Returns the reading (with contest). 409 CANNOT_CONTEST /
- * ALREADY_CONTESTED, 404 READING_NOT_FOUND.
+ * POST /clue-string/:id/contest — { text, source }: contests a failed reading with a reworked interpretation,
+ * judged again by the AI (CONTEST_ATTEMPTS times at most, within CONTEST_WINDOW_DAYS of failing). A pass makes
+ * it a passed reading. Returns { reading, series, probation }. 409 CANNOT_CONTEST, 404 READING_NOT_FOUND,
+ * 503 when the judge can't be reached (nothing used).
  */
 router.post(
   '/clue-string/:id/contest',

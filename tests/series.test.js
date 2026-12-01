@@ -122,7 +122,7 @@ describe('NFT series', () => {
     expect(second.body.error.code).toBe('SERIES_ACTIVE');
   });
 
-  test('each pass reveals one tile; a fail reveals nothing; the last tile completes it', async () => {
+  test('each pass reveals one tile; the last tile completes it', async () => {
     const { token } = await member();
     await start(token, 2);
 
@@ -131,12 +131,6 @@ describe('NFT series', () => {
     expect(first.judged.series.revealedCount).toBe(1);
     expect(first.judged.reading.tileIndex).toBe(first.judged.series.revealedTiles[0]);
 
-    verdict = 'fail';
-    const failed = await reading(token);
-    expect(failed.judged.reading.tileIndex).toBeNull();
-    expect(failed.judged.series).toMatchObject({ revealedCount: 1, status: 'active' });
-
-    verdict = 'pass';
     const last = await reading(token);
     expect(last.judged.series).toMatchObject({ revealedCount: 2, status: 'completed', deadlineAt: null });
     expect([...last.judged.series.revealedTiles].sort()).toEqual([0, 1]);
@@ -211,22 +205,15 @@ describe('NFT series', () => {
     expect(deadline - new Date(draw.generatedAt).getTime()).toBe(env.READING_WINDOW_HOURS * 60 * 60 * 1000);
   });
 
-  test('a failed reading may be resubmitted; failing all three attempts fails the series, its emblems kept', async () => {
+  test('a fail fails the series at once, its emblems kept; the reading is closed', async () => {
     const { token } = await member();
     await start(token, 6);
     await reading(token); // a pass: one emblem
 
     verdict = 'fail';
     const { draw, judged } = await reading(token);
-    expect(judged.reading).toMatchObject({ attempts: 1, attemptsLeft: 2 });
-    expect(judged.series.status).toBe('active');
-    const second = (await submit(token, draw.id)).body.data;
-    expect(second.reading).toMatchObject({ attempts: 2, attemptsLeft: 1 });
-    expect(second.series.status).toBe('active');
-
-    const third = (await submit(token, draw.id)).body.data;
-    expect(third.reading).toMatchObject({ attempts: 3, attemptsLeft: 0 });
-    expect(third.series).toMatchObject({ status: 'failed', revealedCount: 1, failedAt: expect.any(String) });
+    expect(judged.reading).toMatchObject({ attempts: 1, attemptsLeft: 0, tileIndex: null, canContest: true });
+    expect(judged.series).toMatchObject({ status: 'failed', revealedCount: 1, failedAt: expect.any(String) });
     expect((await submit(token, draw.id)).body.error.code).toBe('NO_ATTEMPTS_LEFT');
 
     expect((await active(token)).body.data.series).toBeNull();
@@ -235,15 +222,59 @@ describe('NFT series', () => {
     expect((await start(token, 3)).status).toBe(201);
   });
 
-  test('a resubmitted pass still reveals a tile', async () => {
+  const contest = (token, id) =>
+    api()
+      .post(`/api/v1/clue-string/${id}/contest`)
+      .set(bearer(token))
+      .send({ text: 'Each bite comes from the clue string and answers the question.', source: 'text' });
+
+  test('a contest that passes the last reading of a failed series completes it', async () => {
     const { token } = await member();
-    await start(token, 3);
+    const started = (await start(token, 3)).body.data.series;
+    await reading(token);
+    await reading(token);
+    verdict = 'fail';
+    const { draw, judged } = await reading(token);
+    expect(judged.series).toMatchObject({ status: 'failed', revealedCount: 2 });
+
+    verdict = 'pass';
+    const res = (await contest(token, draw.id)).body.data;
+    expect(res.reading).toMatchObject({ interpretation: { verdict: 'pass' }, passedOnContest: true });
+    expect(res.reading.tileIndex).toEqual(expect.any(Number));
+    expect(res.series).toMatchObject({ id: started.id, status: 'completed', revealedCount: 3, failedAt: null });
+    expect([...res.series.revealedTiles].sort()).toEqual([0, 1, 2]);
+    // Completed: it can be converted like any other.
+    const convertible = await api().get(`/api/v1/series/${started.id}/convert`).set(bearer(token));
+    expect(convertible.body.error?.code).not.toBe('SERIES_NOT_COMPLETED');
+  });
+
+  test('a contest that passes mid-series makes the series active again, and the next reading joins it', async () => {
+    const { token } = await member();
+    const started = (await start(token, 6)).body.data.series;
+    await reading(token);
     verdict = 'fail';
     const { draw } = await reading(token);
+
     verdict = 'pass';
-    const res = (await submit(token, draw.id)).body.data;
-    expect(res.reading).toMatchObject({ attempts: 2, attemptsLeft: 0 });
-    expect(res.series.revealedCount).toBe(1);
+    const res = (await contest(token, draw.id)).body.data;
+    expect(res.series).toMatchObject({ id: started.id, status: 'active', revealedCount: 2, failedAt: null });
+    expect((await active(token)).body.data.series).toMatchObject({ id: started.id, revealedCount: 2 });
+    const next = await reading(token);
+    expect(next.draw.seriesId).toBe(started.id);
+    expect(next.judged.series.revealedCount).toBe(3);
+  });
+
+  test('a contest that passes after another series was started keeps the old one unfinished, with the emblem', async () => {
+    const { token } = await member();
+    const first = (await start(token, 6)).body.data.series;
+    verdict = 'fail';
+    const { draw } = await reading(token);
+    const second = (await start(token, 3)).body.data.series;
+
+    verdict = 'pass';
+    const res = (await contest(token, draw.id)).body.data;
+    expect(res.series).toMatchObject({ id: first.id, status: 'abandoned', revealedCount: 1, failedAt: null });
+    expect((await active(token)).body.data.series).toMatchObject({ id: second.id });
   });
 
   test('another user cannot see your series', async () => {

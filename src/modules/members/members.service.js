@@ -5,6 +5,7 @@ const series = require('../series/series.service');
 const { isCreativeInvestor } = require('../membership/creativeInvestor');
 const art = require('../art/art.service');
 const push = require('../push/push.service');
+const adoption = require('../adoption/adoption.service');
 
 /**
  * Member profiles, opened from search in Discover. Anyone signed in sees a member's name, photo, bio,
@@ -67,8 +68,11 @@ async function profile(viewer, id) {
   }
   // A Creator's art for sale is public: anyone who can see the profile can buy an edition.
   const artworks = await art.byCreator(viewer, id);
+  // Series whose 30-day protection has ended unconverted: their emblems are public, their readings not.
+  const adoptable = await adoption.openOnProfile(id);
   const result = {
     art: artworks,
+    adoptable,
     member: {
       ...publicUser({ id: user.id, name: user.name, avatarUrl: user.profile.avatarUrl }),
       bio: user.profile.bio ?? '',

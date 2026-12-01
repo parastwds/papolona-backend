@@ -4,6 +4,7 @@ const { db } = require('./connection');
 const { nftOffers: O, nftSeries: S, nftListings: L, payments: P, users: U } = require('./schema');
 const { translateDuplicate } = require('./shared');
 const { spendIn, creditIn, pennyPayment } = require('./pennies');
+const { royaltyIn } = require('./adoption');
 
 /**
  * Offers to buy a member's NFT. A pending offer holds the buyer's pennies; accepting moves the NFT and
@@ -114,7 +115,7 @@ const offers = {
    * Papolona's fee, and the other offers on it are cancelled and given back. Resolves to
    * { offer, series, listing }, { error: 'NOT_OWNED' | 'LISTED' }, or null when the offer is not pending.
    */
-  async accept(ownerId, id, { feePercent }, now = new Date()) {
+  async accept(ownerId, id, { feePercent, royaltyPercent = 0 }, now = new Date()) {
     return db().transaction(async (tx) => {
       const [offer] = await tx
         .select()
@@ -151,7 +152,7 @@ const offers = {
           buyerId: offer.buyerId,
           salePaymentId: paid.id,
           feeCents,
-          sellerProceedsCents: offer.amount - feeCents,
+          sellerProceedsCents: 0,
           soldAt: now,
           createdAt: now,
           updatedAt: now,
@@ -162,9 +163,14 @@ const offers = {
         .set({ userId: offer.buyerId, publishedAt: series.publishedAt ?? now, updatedAt: now })
         .where(eq(S.id, series.id))
         .returning();
-      if (offer.amount - feeCents > 0) {
-        await creditIn(tx, ownerId, offer.amount - feeCents, 'nft_sale', listing.id, now);
+      // An adopted series pays its maker a founder's royalty out of the owner's share.
+      const royaltyCents = await royaltyIn(tx, series, offer.amount, ownerId, royaltyPercent, listing.id, now);
+      const proceedsCents = Math.max(0, offer.amount - feeCents - royaltyCents);
+      if (proceedsCents > 0) {
+        await creditIn(tx, ownerId, proceedsCents, 'nft_sale', listing.id, now);
       }
+      await tx.update(L).set({ sellerProceedsCents: proceedsCents }).where(eq(L.id, listing.id));
+      listing.sellerProceedsCents = proceedsCents;
       const [accepted] = await tx
         .update(O)
         .set({ status: 'accepted', answeredAt: now })

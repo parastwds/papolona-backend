@@ -33,23 +33,21 @@ async function wall({ before, limit = 30 }) {
 }
 
 /**
- * One tile opened: the series, its badges, owner and maker, and each of its readings in full: the clue,
- * the maker's interpretation, how the judge read each part, and the judge's feedback.
+ * One tile opened: the series, its badges, owner and maker, and its overall judgement (how many readings
+ * passed, and how many on contest). Its readings in full (the question, the clue, the interpretation, how
+ * the judge read each part and the judge's feedback) go only to its owner and maker, to everyone while it
+ * is up for sale, and to a Collector its owner revealed them to; otherwise readings is empty and
+ * readingsHidden is true.
  */
-async function tile(id) {
+async function tile(id, viewer = null) {
   const row = await db.series.findPublished(id);
   if (!row) throw ApiError.notFound('ARTWORK_NOT_FOUND', 'This artwork is not on the wall.');
   const [shaped] = await toTiles([row]);
-  const readings = (await db.series.readings(id)).map((r) => ({
-    id: r.id,
-    clue: r.clue,
-    interpretation: r.interpretation,
-    parts: r.judgement?.parts ?? [],
-    feedback: r.judgement?.feedback ?? null,
-    tileIndex: r.tileIndex,
-    generatedAt: r.generatedAt,
-  }));
-  return { tile: shaped, readings };
+  // Required here: adoption reads series, which artwork's own dependents also load.
+  const adoption = require('../adoption/adoption.service');
+  const { readings, judgement } = await adoption.readingsOf(id);
+  const full = await adoption.canReadAll(viewer, row);
+  return { tile: shaped, readings: full ? readings : [], readingsHidden: !full, judgement };
 }
 
 /** A member's gallery: their published series. */

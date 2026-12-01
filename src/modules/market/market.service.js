@@ -147,7 +147,7 @@ async function settleDueAuctions(now = new Date(), ids = null) {
   const due = (await db.market.dueAuctions(now)).filter((d) => !ids || ids.includes(d.id));
   let settled = 0;
   for (const { id } of due) {
-    const result = await db.market.settleAuction(id, { feePercent: env.MARKET_FEE_PERCENT }, now);
+    const result = await db.market.settleAuction(id, { feePercent: env.MARKET_FEE_PERCENT, royaltyPercent: env.FOUNDER_ROYALTY_PERCENT }, now);
     if (!result) continue;
     settled += 1;
     await announceSale(result.listing, result.winnerId);
@@ -328,7 +328,7 @@ async function buy(user, id, now = new Date()) {
     throw ApiError.conflict('IN_AUCTION', 'This NFT is in the Collectors’ auction: Collectors bid on it until it closes.');
   }
   // Paid in pennies: 402 NOT_ENOUGH_PENNIES when short, and nothing changes hands.
-  const result = await db.market.buy(user.id, id, { feePercent: env.MARKET_FEE_PERCENT }, now);
+  const result = await db.market.buy(user.id, id, { feePercent: env.MARKET_FEE_PERCENT, royaltyPercent: env.FOUNDER_ROYALTY_PERCENT }, now);
   // Someone else bought it first, or the seller withdrew it: nothing was charged.
   if (!result) throw ApiError.conflict('LISTING_CLOSED', 'This NFT is no longer for sale.');
   push.notify(offer.sellerId, {

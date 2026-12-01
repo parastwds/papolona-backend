@@ -199,7 +199,7 @@ async function dispatchActive(now) {
 
 const HOUR_MS = 60 * 60 * 1000;
 // Matches clue.service: a reading is judged at most this many times.
-const MAX_READING_ATTEMPTS = 3;
+const MAX_READING_ATTEMPTS = 1;
 
 function lastHourMail({ name, clue }) {
   return {
@@ -321,6 +321,8 @@ async function dispatchDue(now = new Date()) {
   const lastHour = await dispatchLastHour(now);
   const collectors = await dispatchCollectors(now);
   const creativeInvestors = await dispatchCreativeInvestors(now);
+  // Makers whose unconverted series opens to adoption soon. Required here for the same load-order reason.
+  const adoption = await require('../adoption/adoption.service').remindProtectionEnding(now);
   // Receipts of pushes sent about 15 minutes ago: tokens of uninstalled apps are dropped.
   const pushReceipts = await require('../push/push.service')
     .checkReceipts(now)
@@ -331,13 +333,13 @@ async function dispatchDue(now = new Date()) {
   // Collectors' auctions that have closed: each NFT goes to its highest bidder. Required here, not at the
   // top, to keep the market's dependencies out of the reminders module's load order.
   const auctions = await require('../market/market.service').settleDueAuctions(now);
-  const total = [reminders, readings, active, lastHour, collectors, creativeInvestors].reduce((n, r) => n + r.sent + r.failed, 0);
+  const total = [reminders, readings, active, lastHour, collectors, creativeInvestors, adoption].reduce((n, r) => n + r.sent + r.failed, 0);
   if (total > 0) {
     logger.info(
-      `Reminders: ${reminders.sent} sent, ${reminders.failed} failed; reading reminders: ${readings.sent} sent, ${readings.failed} failed; active membership: ${active.sent} sent, ${active.failed} failed; last hour: ${lastHour.sent} sent, ${lastHour.failed} failed; collectors: ${collectors.sent} sent, ${collectors.failed} failed; creative investors: ${creativeInvestors.sent} sent, ${creativeInvestors.failed} failed`,
+      `Reminders: ${reminders.sent} sent, ${reminders.failed} failed; reading reminders: ${readings.sent} sent, ${readings.failed} failed; active membership: ${active.sent} sent, ${active.failed} failed; last hour: ${lastHour.sent} sent, ${lastHour.failed} failed; collectors: ${collectors.sent} sent, ${collectors.failed} failed; creative investors: ${creativeInvestors.sent} sent, ${creativeInvestors.failed} failed; adoption: ${adoption.sent} sent, ${adoption.failed} failed`,
     );
   }
-  return { reminders, readings, active, lastHour, collectors, creativeInvestors, auctions, pushReceipts };
+  return { reminders, readings, active, lastHour, collectors, creativeInvestors, adoption, auctions, pushReceipts };
 }
 
 module.exports = { list, create, update, remove, dispatchDue, MAX_REMINDERS };

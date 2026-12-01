@@ -1,4 +1,4 @@
-const { and, desc, eq, inArray, isNotNull, isNull, lt, notExists, sql } = require('drizzle-orm');
+const { and, desc, eq, inArray, isNotNull, isNull, lt, ne, notExists, sql } = require('drizzle-orm');
 const { alias } = require('drizzle-orm/pg-core');
 const { db } = require('./connection');
 const { nftSeries: S, clueDraws: D, payments: P, users: U, nftListings: L } = require('./schema');
@@ -31,6 +31,8 @@ const toSeries = (row) =>
     convertedAt: row.convertedAt ?? null,
     refSeq: row.refSeq ?? null,
     refCode: row.refCode ?? 'ME',
+    adoptedAt: row.adoptedAt ?? null,
+    adoptedFrom: row.adoptedFrom ?? null,
   };
 
 // Who completed a series: it stays theirs on the collective artwork even after it is sold.
@@ -160,6 +162,43 @@ const series = {
         })
         .where(eq(S.id, id))
         .returning();
+      await tx.update(D).set({ tileIndex }).where(eq(D.id, drawId));
+      return { series: toSeries(updated), tileIndex };
+    });
+  },
+
+  /**
+   * A failed reading in the series passed on contest: reveals its tile as a pass would (once; locked). A
+   * series it completes is completed. A failed series is no longer failed: active again when the user has
+   * no other active series, else kept as unfinished (abandoned) with its emblems. Resolves to
+   * { series, tileIndex }, or null when the series can't take it (completed, or the tile already shown).
+   */
+  async restoreWithPass(id, drawId, now) {
+    return db().transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(S)
+        .where(and(eq(S.id, id), inArray(S.status, ['active', 'failed', 'abandoned'])))
+        .for('update');
+      if (!row) return null;
+      const [draw] = await tx.select({ tileIndex: D.tileIndex }).from(D).where(eq(D.id, drawId));
+      if (!draw || draw.tileIndex !== null || row.revealedTiles.length >= row.length) return null;
+      const tileIndex = row.revealOrder[row.revealedTiles.length];
+      const revealedTiles = [...row.revealedTiles, tileIndex];
+      let changes = { revealedTiles, updatedAt: now };
+      if (revealedTiles.length === row.length) {
+        changes = { ...changes, status: 'completed', completedAt: now, failedAt: null };
+      } else if (row.status === 'failed') {
+        const [other] = await tx
+          .select({ id: S.id })
+          .from(S)
+          .where(and(eq(S.userId, row.userId), eq(S.status, 'active'), ne(S.id, id)))
+          .limit(1);
+        changes = other
+          ? { ...changes, status: 'abandoned', abandonedAt: now, failedAt: null }
+          : { ...changes, status: 'active', failedAt: null };
+      }
+      const [updated] = await tx.update(S).set(changes).where(eq(S.id, id)).returning();
       await tx.update(D).set({ tileIndex }).where(eq(D.id, drawId));
       return { series: toSeries(updated), tileIndex };
     });
@@ -297,6 +336,7 @@ Object.assign(series, {
         judgement: D.judgement,
         generatedAt: D.generatedAt,
         tileIndex: D.tileIndex,
+        contestAttempts: D.contestAttempts,
       })
       .from(D)
       .where(and(eq(D.seriesId, seriesId), eq(D.verdict, 'pass')))

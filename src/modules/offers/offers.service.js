@@ -125,7 +125,7 @@ async function accept(signedIn, id, now = new Date()) {
       'Only active members can sell: order the Sensitisation Package and convert an emblem to become active.',
     );
   }
-  const result = await db.offers.accept(user.id, id, { feePercent: env.MARKET_FEE_PERCENT }, now);
+  const result = await db.offers.accept(user.id, id, { feePercent: env.MARKET_FEE_PERCENT, royaltyPercent: env.FOUNDER_ROYALTY_PERCENT }, now);
   if (!result) throw ApiError.conflict('OFFER_CLOSED', 'This offer is no longer waiting.');
   if (result.error === 'LISTED') {
     throw ApiError.conflict('LISTED_FOR_SALE', 'This NFT is for sale on the marketplace: take it off sale first.');

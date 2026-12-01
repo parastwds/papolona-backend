@@ -169,7 +169,8 @@ const toPayment = (p) => ({
 
 /**
  * Where the user stands on active membership: { isActive, stoneOrdered, lastConversionAt, activeUntil,
- * windowDays }. activeUntil is when the current window closes (null before the first conversion).
+ * windowDays, creativeInvestorUntil }. activeUntil is when the current window closes (null before the
+ * first conversion); creativeInvestorUntil is set while a Creative Investor is active through that status.
  */
 async function activeStatus(user, now = new Date()) {
   const [lastConversionAt, stone] = await Promise.all([
@@ -186,6 +187,8 @@ async function activeStatus(user, now = new Date()) {
     lastConversionAt,
     activeUntil,
     windowDays: env.ACTIVE_WINDOW_DAYS,
+    // Set while active as a Creative Investor (no package or conversion needed): until when.
+    creativeInvestorUntil: isCreativeInvestor(user, now) ? user.creativeInvestorUntil : null,
   };
 }
 

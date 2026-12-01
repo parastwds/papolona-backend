@@ -23,6 +23,9 @@ const drawColumns = {
   seriesId: D.seriesId,
   tileIndex: D.tileIndex,
   prompt: D.prompt,
+  failedAt: D.failedAt,
+  contestAttempts: D.contestAttempts,
+  contestedAt: D.contestedAt,
 };
 
 // The user's and the AI's eeriness/satisfaction ratings; null when neither has rated yet.
@@ -53,16 +56,18 @@ const toDraw = (row) =>
           judgedAt: row.judgedAt,
         }
       : null,
-    // How many times the interpretation has been judged (a fail may be resubmitted).
+    // How many times the interpretation has been judged, contests included.
     attempts: row.attempts ?? 0,
+    failedAt: row.failedAt ?? null,
+    contestAttempts: row.contestAttempts ?? 0,
     ratings: toRatings(row),
     // The NFT series it was drawn in, and the tile its pass revealed.
     seriesId: row.seriesId ?? null,
     tileIndex: row.tileIndex ?? null,
     // The multiple-choice splits the AI offered when the user tapped the clue for a prompt (null if never).
     prompt: row.prompt?.options ?? null,
-    // The user's contest of a failed judgement (null if never).
-    contest: row.contestedAt ? { text: row.contestText, at: row.contestedAt } : null,
+    // When the last contest was judged (null if never).
+    contestedAt: row.contestedAt ?? null,
   };
 
 const clueDraws = {
@@ -137,6 +142,8 @@ const clueDraws = {
         aiEeriness: eeriness ?? null,
         aiSatisfaction: satisfaction ?? null,
         attempts: attempt,
+        // A fail closes the reading.
+        failedAt: verdict === 'fail' ? judgedAt : null,
       })
       .where(
         and(
@@ -221,21 +228,27 @@ const clueDraws = {
   },
 
   /**
-   * Saves the user's contest of a failed reading, once: only a fail with `minAttempts` judgements, not
-   * contested before. Returns the updated reading, or null when that does not hold (two taps included).
+   * Saves a contest's judgement on a failed reading: the reworked interpretation and the new verdict, one
+   * more contest used. Only while it is still a fail with `contestAttempts` used (so two taps can't both
+   * count). A pass makes it a passed reading; failedAt is kept. Returns the updated reading, or null.
    */
-  async saveContest(userId, id, { text, contestedAt, minAttempts }) {
+  async saveContest(userId, id, { contestAttempts, text, source, verdict, parts, feedback, eeriness, satisfaction, model, judgedAt }) {
     const [row] = await db()
       .update(D)
-      .set({ contestText: text, contestedAt })
+      .set({
+        interpretation: text,
+        interpretationSource: source,
+        verdict,
+        judgement: { parts, feedback, model },
+        judgedAt,
+        aiEeriness: eeriness ?? null,
+        aiSatisfaction: satisfaction ?? null,
+        attempts: sql`${D.attempts} + 1`,
+        contestAttempts: contestAttempts + 1,
+        contestedAt: judgedAt,
+      })
       .where(
-        and(
-          eq(D.id, id),
-          eq(D.userId, userId),
-          eq(D.verdict, 'fail'),
-          gte(D.attempts, minAttempts),
-          isNull(D.contestedAt),
-        ),
+        and(eq(D.id, id), eq(D.userId, userId), eq(D.verdict, 'fail'), eq(D.contestAttempts, contestAttempts)),
       )
       .returning();
     return row ? toDraw({ ...row, nextAvailableAt: undefined }) : null;

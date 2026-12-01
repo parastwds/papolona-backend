@@ -32,7 +32,7 @@ router.get('/wall', validate({ query: wallQuery }), async (req, res) => {
 
 /** GET /artwork/wall/:id — one tile opened: { tile, readings: [{ clue, interpretation, parts, tileIndex }] }. */
 router.get('/wall/:id', validate({ params: idParams }), async (req, res) => {
-  res.json({ success: true, data: await artworkService.tile(req.params.id) });
+  res.json({ success: true, data: await artworkService.tile(req.params.id, req.user) });
 });
 
 /** GET /artwork/members/:id — a member's gallery: { member: { id, name, memberSince }, tiles }. */
