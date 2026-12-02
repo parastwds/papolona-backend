@@ -148,8 +148,8 @@ describe('conversion and active membership', () => {
     expect((await membershipService.activeStatus(user, later)).isActive).toBe(false);
   });
 
-  test('the Sensitisation Package is the one package on sale, in pennies', async () => {
-    const { token } = await member();
+  test('the Sensitisation Package is the one package on sale, in real money', async () => {
+    const { token, userId } = await member();
     const { packages } = await membership(token);
     expect(packages).toHaveLength(1);
     expect(packages[0]).toMatchObject({
@@ -157,13 +157,16 @@ describe('conversion and active membership', () => {
       title: 'Sensitisation Package',
       subtitle: 'Initiation into the Papolona Method',
       totalCents: env.PACKAGE_STONE_TRIPTYCH_CENTS + env.STONE_POSTAGE_CENTS,
-      currency: 'PNY',
+      currency: env.PACKAGE_CURRENCY,
     });
     expect(packages[0].includes).toHaveLength(4);
     // The old retreat package is no longer sold: the retreat is by application.
     expect((await orderStone(token, { ...ADDRESS, package: 'retreat' })).status).toBe(400);
+    const walletBefore = (await db.users.findById(userId)).walletCents;
     const ordered = await orderStone(token);
-    expect(ordered.body.data.payment).toMatchObject({ currency: 'PNY', provider: 'pennies' });
+    expect(ordered.body.data.payment).toMatchObject({ currency: env.PACKAGE_CURRENCY, provider: 'demo' });
+    // Paid in real money: the wallet is untouched.
+    expect((await db.users.findById(userId)).walletCents).toBe(walletBefore);
   });
 
   test('members apply for the retreat once, without paying', async () => {
@@ -611,11 +614,29 @@ describe('provisional Creators', () => {
   test('a provisional Creator converts a Level 1 series first', async () => {
     const p = await provisional();
     await givePennies(p.userId);
-    // A Hexa made earlier (as a Collector, say).
-    await db.users.update(p.userId, { membershipType: 'collector' });
+    // A Hexa made earlier (as a Creative Investor, say: they read at every level).
+    await db.users.update(p.userId, { creativeInvestorUntil: new Date(Date.now() + 24 * 60 * 60 * 1000) });
     const hexa = await complete(p.token, 6);
-    await db.users.update(p.userId, { membershipType: 'creator' });
+    await db.users.update(p.userId, { creativeInvestorUntil: null });
     expect((await convert(p.token, hexa.id)).body.error.code).toBe('LEVEL_ONE_FIRST');
+  });
+});
+
+describe('Collectors and readings', () => {
+  test('a Collector cannot start a series or draw a clue; a Creative Investor Collector can', async () => {
+    const c = await member();
+    await givePennies(c.userId);
+    await db.users.update(c.userId, { membershipType: 'collector' });
+    const started = await api().post('/api/v1/series').set(bearer(c.token)).send({ length: 3 });
+    expect(started.status).toBe(403);
+    expect(started.body.error.code).toBe('COLLECTORS_DONT_READ');
+    const drawn = await api().post('/api/v1/clue-string').set(bearer(c.token)).send({ question: 'Anything?' });
+    expect(drawn.body.error.code).toBe('COLLECTORS_DONT_READ');
+    expect((await membership(c.token)).canRead).toBe(false);
+
+    await db.users.update(c.userId, { creativeInvestorUntil: new Date(Date.now() + 24 * 60 * 60 * 1000) });
+    expect((await api().post('/api/v1/series').set(bearer(c.token)).send({ length: 3 })).status).toBe(201);
+    expect((await membership(c.token)).canRead).toBe(true);
   });
 });
 

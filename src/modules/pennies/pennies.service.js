@@ -9,8 +9,8 @@ const { startOfUtcDay } = require('../../db/postgres/pennies');
  * Papolona pennies: the app's own currency. 1 penny = 1 cent. Every new user starts with 1,000; a daily
  * bonus adds a few; selling an NFT pays the seller's share in pennies. Everything in the app is paid in
  * pennies: readings, AI clue suggestions, message requests, conversions, NFTs (bids hold the pennies until
- * outbid), memberships, the Collector fee and the Sensitisation Package. Penny packs, and gifts to
- * Papolona, are paid in real money (demo payments only for now; inside the iOS and Android apps packs will
+ * outbid), memberships and the Collector fee. Penny packs, the Sensitisation Package and gifts to
+ * Papolona are paid in real money (demo payments only for now; inside the iOS and Android apps packs will
  * have to go through the stores' in-app purchases).
  */
 

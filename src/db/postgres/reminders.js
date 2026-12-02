@@ -104,7 +104,14 @@ async function readingReminderCandidates() {
     })
     .from(U)
     .where(
-      and(eq(U.notifyReadingReminders, true), isNull(U.deletedAt), sql`${U.profileTimezone} is not null`),
+      and(
+        eq(U.notifyReadingReminders, true),
+        isNull(U.deletedAt),
+        sql`${U.profileTimezone} is not null`,
+        // Collectors don't read (unless they are Creative Investors), so no reading reminder.
+        sql`not (${U.status} = 'member' and ${U.membershipType} is not distinct from 'collector'
+          and (${U.creativeInvestorUntil} is null or ${U.creativeInvestorUntil} <= now()))`,
+      ),
     );
 }
 

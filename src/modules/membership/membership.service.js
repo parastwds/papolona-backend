@@ -25,8 +25,8 @@ const push = require('../push/push.service');
  *   NFT within the last ACTIVE_WINDOW_DAYS. Each conversion opens a new window; there is no upper limit.
  *   Only active members can sell their NFTs on the marketplace. A member whose window closes is no longer
  *   active until they convert again; they keep everything else.
- * Everything is paid in Papolona pennies (see pennies.service), except a gift to Papolona, which is real
- * money (demo payments only for now), like penny packs.
+ * Everything is paid in Papolona pennies (see pennies.service), except the Sensitisation Package and a gift
+ * to Papolona, which are real money (demo payments only for now), like penny packs.
  */
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -62,7 +62,8 @@ const packagePrice = (pkg) => {
     priceCents,
     postageCents: env.STONE_POSTAGE_CENTS,
     totalCents: priceCents + env.STONE_POSTAGE_CENTS,
-    currency: PENNIES,
+    // Real money, like the retreat's price range: the package is posted, not spent in the app.
+    currency: env.PACKAGE_CURRENCY,
   };
 };
 const findPackage = (id) => PACKAGES.find((p) => p.id === id);
@@ -90,7 +91,7 @@ const stonePrice = () => packagePrice(PACKAGES[0]);
  * demo payments charge the first month of a paid one):
  * - Explorer: free; singles, twins and Level 1 series only; cannot convert or sell (no profit).
  * - Creator: every level; converts and sells NFTs; must convert at least once every two months.
- * - Collector: free to join; readings optional (any level); supports the ecosystem every two months.
+ * - Collector: free to join; buys NFTs, no readings (series.canRead); supports the ecosystem every two months.
  */
 const MEMBERSHIP_TYPES = [
   {
@@ -124,7 +125,8 @@ const MEMBERSHIP_TYPES = [
     tagline: 'For collecting and provenance',
     benefits: [
       "Buy members' NFTs on the marketplace",
-      'Readings optional, at any level',
+      'Bid in the Collectors’ auctions and adopt series',
+      'No readings: the membership is for collecting',
       'Every two months: buy a member NFT and keep a minimum wallet balance, or pay the Collector fee',
       // The yearly alternative (see standing.js): enough art in 12 months covers those 12 months.
       `Or buy art worth €${(env.COLLECTOR_ART_YEAR_CENTS / 100).toLocaleString('en-US')} or more within 12 months, which covers those 12 months`,
@@ -316,6 +318,8 @@ async function getStatus(signedIn, now = new Date()) {
     allowedSeriesLengths: isMember ? series.allowedLengths(user) : [],
     // Explorers cannot convert or sell.
     canProfit: isMember && !series.isExplorer(user),
+    // Collectors don't read (Creative Investors do): the app hides readings when this is false.
+    canRead: series.canRead(user),
     // 'provisional' until a Creator's first Level 1 conversion, then 'full'; null for other memberships.
     creatorStage: isCreativeInvestor(user, now) ? null : creatorStage(user),
     // Offering their own art as editions: full Creators and Creative Investors.
@@ -400,8 +404,8 @@ async function chooseType(user, typeId) {
 }
 
 /**
- * Orders a package (PACKAGES), shipped to `address`, for its price plus postage, in pennies (402
- * NOT_ENOUGH_PENNIES when short). Members only, one package per member. Resolves to
+ * Orders a package (PACKAGES), shipped to `address`, for its price plus postage, in real money
+ * (PACKAGE_CURRENCY; demo payments only for now). Members only, one package per member. Resolves to
  * { order, payment, membership }.
  */
 async function orderStone(user, address, packageId = PACKAGES[0].id) {
@@ -413,8 +417,15 @@ async function orderStone(user, address, packageId = PACKAGES[0].id) {
   if (await db.market.findStoneOrder(user.id)) {
     throw ApiError.conflict('STONE_ALREADY_ORDERED', 'You have already ordered your package.');
   }
-  const { totalCents } = packagePrice(pkg);
-  const result = await db.market.orderStone(user.id, pkg.id, address, { amountCents: totalCents });
+  if (!env.DEMO_PAYMENTS) throw new ApiError(503, 'PAYMENTS_UNAVAILABLE', 'Payments are not available yet.');
+  const { totalCents, currency } = packagePrice(pkg);
+  const result = await db.market.orderStone(user.id, pkg.id, address, {
+    amountCents: totalCents,
+    currency,
+    provider: 'demo',
+    providerRef: `demo_${crypto.randomUUID()}`,
+    billing: await billingService.snapshot(user.id),
+  });
   // A second request ordered first: nothing was charged twice.
   if (!result) throw ApiError.conflict('STONE_ALREADY_ORDERED', 'You have already ordered your package.');
   return { order: result.order, payment: toPayment(result.payment), membership: await getStatus(user) };

@@ -390,13 +390,16 @@ const market = {
    * { order, payment }, or null when the user already ordered one.
    */
   async orderStone(userId, packageId, address, payment) {
+    // The package is paid in real money ({ amountCents, currency, provider, ... }); a payment with only an
+    // amount is in pennies, as packages were before.
+    const inPennies = !payment.currency || payment.currency === 'PNY';
     try {
       return await db().transaction(async (tx) => {
         const [paid] = await tx
           .insert(P)
-          .values({ userId, purpose: 'stone', status: 'succeeded', ...pennyPayment(payment.amountCents) })
+          .values({ userId, purpose: 'stone', status: 'succeeded', ...(inPennies ? pennyPayment(payment.amountCents) : payment) })
           .returning();
-        await spendIn(tx, userId, payment.amountCents, 'stone', paid.id);
+        if (inPennies) await spendIn(tx, userId, payment.amountCents, 'stone', paid.id);
         const [order] = await tx
           .insert(O)
           .values({ userId, paymentId: paid.id, package: packageId, ...address })

@@ -367,6 +367,10 @@ async function generateClue(userId, { question }) {
     throw new ApiError(503, 'CLUE_NOT_CONFIGURED', 'Clue generation is not available right now.');
   }
 
+  // Collectors buy NFTs; they don't read (a reading already open can still be finished).
+  const reader = await db.users.findById(userId);
+  if (reader && !series.canRead(reader)) throw series.COLLECTORS_DONT_READ();
+
   const now = new Date();
   const latest = await db.clueDraws.latestForUser(userId);
   if (latest && !latest.interpretation && !isExpired(latest, now)) {

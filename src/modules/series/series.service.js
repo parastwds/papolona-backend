@@ -52,6 +52,17 @@ const isExplorer = (user) => user.membershipType === 'explorer' && !isCreativeIn
  */
 const isProvisionalCreator = (user) =>
   user.membershipType === 'creator' && !user.creatorConfirmedAt && !isCreativeInvestor(user);
+/**
+ * Whether the user may do readings: everyone but Collectors, whose membership is for buying NFTs. A
+ * Collector who is also a Creative Investor reads like everyone else.
+ */
+const canRead = (user) =>
+  !(user.status === 'member' && user.membershipType === 'collector' && !isCreativeInvestor(user));
+const COLLECTORS_DONT_READ = () =>
+  ApiError.forbidden(
+    'COLLECTORS_DONT_READ',
+    'Readings are not part of the Collector membership. Switch to Explorer or Creator to read.',
+  );
 /** The series lengths this member may start. */
 const allowedLengths = (user) => (isExplorer(user) || isProvisionalCreator(user) ? EXPLORER_LENGTHS : LENGTHS);
 const optionFor = (length) => OPTIONS.find((o) => o.length === length);
@@ -238,6 +249,7 @@ async function start(signedIn, { length }, now = new Date()) {
   if (user.status !== 'member') {
     throw ApiError.forbidden('MEMBERSHIP_REQUIRED', 'Finish probation and join the collective to start a series.');
   }
+  if (!canRead(user)) throw COLLECTORS_DONT_READ();
   const option = optionFor(length);
   if (!option) throw ApiError.badRequest('INVALID_SERIES_LENGTH', `Choose ${LENGTHS.join(', ')} readings.`);
   if (!allowedLengths(user).includes(length)) {
@@ -245,7 +257,7 @@ async function start(signedIn, { length }, now = new Date()) {
       'LEVEL_NOT_ALLOWED',
       isProvisionalCreator(user)
         ? 'Convert your first Level 1 series into an NFT to become a full Creator and open every level.'
-        : 'Explorers can read singles, twins and Level 1 series. Upgrade to Creator or Collector for the other levels.',
+        : 'Explorers can read singles, twins and Level 1 series. Upgrade to Creator for the other levels.',
     );
   }
 
@@ -445,6 +457,8 @@ async function setMintChoice(user, id, choice, now = new Date()) {
 module.exports = {
   OPTIONS,
   allowedLengths,
+  canRead,
+  COLLECTORS_DONT_READ,
   isExplorer,
   isProvisionalCreator,
   ARTWORK_KEYS,
