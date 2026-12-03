@@ -104,7 +104,7 @@ const questionnaire = {
     },
     {
       key: 'project',
-      prompt: 'Do you already have a project in motion?',
+      prompt: 'Do you already have a creative project in motion?',
       options: [
         { key: 'yes', label: 'Yes', weights: [], readiness: 2 },
         { key: 'planning', label: 'Planning phase', weights: [], readiness: 1 },
