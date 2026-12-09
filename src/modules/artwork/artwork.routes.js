@@ -14,19 +14,27 @@ router.use((_req, res, next) => {
 
 const wallQuery = z.object({
   before: z.iso.datetime({ offset: true }).optional(),
+  after: z.iso.datetime({ offset: true }).optional(),
+  order: z.enum(['asc', 'desc']).optional(),
   limit: z.coerce.number().int().min(1).max(60).optional(),
 });
 const idParams = z.object({ id: s.id });
 
 /**
  * GET /artwork/wall?before=&limit= — the collective artwork, newest first:
- * { tiles: [series + { badges, owner: { id, name } }], nextBefore } (null on the last page).
+ * { tiles: [series + { badges, owner: { id, name } }], total, nextBefore } (null on the last page).
+ * With order=asc it runs oldest first, paged with after= and nextAfter.
  */
 router.get('/wall', validate({ query: wallQuery }), async (req, res) => {
-  const { before, limit } = req.validatedQuery ?? req.query;
+  const { before, after, order, limit } = req.validatedQuery ?? req.query;
   res.json({
     success: true,
-    data: await artworkService.wall({ before: before ? new Date(before) : null, limit: limit ? Number(limit) : 30 }),
+    data: await artworkService.wall({
+      before: before ? new Date(before) : null,
+      after: after ? new Date(after) : null,
+      order,
+      limit: limit ? Number(limit) : 30,
+    }),
   });
 });
 

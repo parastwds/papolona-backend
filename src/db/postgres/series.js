@@ -1,4 +1,4 @@
-const { and, desc, eq, inArray, isNotNull, isNull, lt, ne, notExists, sql } = require('drizzle-orm');
+const { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, notExists, sql } = require('drizzle-orm');
 const { alias } = require('drizzle-orm/pg-core');
 const { db } = require('./connection');
 const { nftSeries: S, clueDraws: D, payments: P, users: U, nftListings: L } = require('./schema');
@@ -289,17 +289,29 @@ Object.assign(series, {
     return toSeries(row ?? null);
   },
 
-  /** The collective artwork: published series, newest first, before `before` (a publishedAt) if given. */
-  async listPublished({ before = null, limit = 30 } = {}) {
+  /**
+   * The collective artwork: published series, newest first, before `before` (a publishedAt) if given.
+   * With `oldestFirst`, from the first one published onwards, after `after` if given.
+   */
+  async listPublished({ before = null, after = null, oldestFirst = false, limit = 30 } = {}) {
+    const cursor = oldestFirst
+      ? after && gt(S.publishedAt, after)
+      : before && lt(S.publishedAt, before);
     const rows = await db()
       .select(publishedColumns)
       .from(S)
       .innerJoin(U, eq(U.id, S.userId))
       .leftJoin(C, eq(C.id, S.creatorId))
-      .where(and(onWall(), before ? lt(S.publishedAt, before) : undefined))
-      .orderBy(desc(S.publishedAt), desc(S.id))
+      .where(and(onWall(), cursor || undefined))
+      .orderBy(...(oldestFirst ? [asc(S.publishedAt), asc(S.id)] : [desc(S.publishedAt), desc(S.id)]))
       .limit(limit);
     return rows.map(toPublished);
+  },
+
+  /** How many series are on the collective artwork. */
+  async countPublished() {
+    const [row] = await db().select({ total: count() }).from(S).where(onWall());
+    return Number(row?.total ?? 0);
   },
 
   /** One published series, or null. */

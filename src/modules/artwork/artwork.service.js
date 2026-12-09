@@ -25,11 +25,20 @@ async function toTiles(rows) {
   }));
 }
 
-/** A page of the wall, newest first. `before` is the publishedAt of the last tile already shown. */
-async function wall({ before, limit = 30 }) {
-  const rows = await db.series.listPublished({ before, limit });
+/**
+ * A page of the wall, with how many tiles the whole wall has. Newest first by default: `before` is the
+ * publishedAt of the last tile already shown. With `order: 'asc'`, oldest first (the journey to the moon
+ * starts at the first one published): `after` is the publishedAt of the last tile already shown.
+ */
+async function wall({ before = null, after = null, order = 'desc', limit = 30 }) {
+  const oldestFirst = order === 'asc';
+  const [rows, total] = await Promise.all([
+    db.series.listPublished({ before, after, oldestFirst, limit }),
+    db.series.countPublished(),
+  ]);
   const tiles = await toTiles(rows);
-  return { tiles, nextBefore: rows.length === limit ? rows[rows.length - 1].publishedAt : null };
+  const next = rows.length === limit ? rows[rows.length - 1].publishedAt : null;
+  return { tiles, total, nextBefore: oldestFirst ? null : next, nextAfter: oldestFirst ? next : null };
 }
 
 /**
