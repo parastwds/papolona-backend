@@ -55,7 +55,7 @@ router.post('/', validate({ body: startSchema }), async (req, res) => {
 /**
  * POST /series/:id/publish — makes a completed emblem series public: it joins the collective artwork, free,
  * without being for sale. Returns { series, payment: null }. 404 SERIES_NOT_FOUND, 409 SERIES_NOT_COMPLETED /
- * ALREADY_PUBLISHED, 403 NOT_PUBLISHABLE (singles and twins).
+ * ALREADY_PUBLISHED.
  */
 router.post('/:id/publish', changeLimiter, validate({ params: seriesParams }), async (req, res) => {
   res.status(201).json({ success: true, data: await seriesService.publish(req.user, req.params.id) });

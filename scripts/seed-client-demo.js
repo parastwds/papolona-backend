@@ -3,7 +3,8 @@
  * screen has something to try, in the database in DATABASE_URL.
  *
  *   Apprentice  "Ada Apprentice"  apprentice@papolona.test  Apprentice123
- *     19 days in: 17 passed and 2 failed readings with journal notes and ratings (apprenticeship part done).
+ *     19 days in: all 10 Singles and 3 of 10 Twins done, one Single and one Twin failed on the way, with
+ *     journal notes and ratings.
  *   Explorer    "Eli Explorer"    explorer@papolona.test    Explorer123
  *     Apprenticeship done; a Single, a Twin and a protected Triple; one NFT bought on the marketplace;
  *     a message request and a profile request sent to Kai.
@@ -191,22 +192,44 @@ async function note(userId, draw, text, minutesBefore = 40) {
   });
 }
 
-/** Passed readings one a day from `fromDaysAgo` down to `toDaysAgo`, a note on some days; `fails` days fail. */
+/**
+ * The apprenticeship as the app runs it, one reading a day from `fromDaysAgo` down to `toDaysAgo`, a note
+ * on some days: Singles, then Twins (APPRENTICE_SINGLES, APPRENTICE_TWINS), each started as its first clue
+ * is drawn. Readings on `fails` days fail, and fail the Single or Twin they are in. Readings after it is
+ * complete stand alone.
+ */
 async function apprenticeship(userId, fromDaysAgo, toDaysAgo, { fails = [] } = {}) {
   let n = 0;
+  const done = { 1: 0, 2: 0 };
+  let current = null;
   for (let d = fromDaysAgo; d >= toDaysAgo; d -= 1) {
-    const draw = await reading(userId, daysAgo(d, 8), { verdict: fails.includes(d) ? 'fail' : 'pass' });
+    if (!current) {
+      const length =
+        done[1] < env.APPRENTICE_SINGLES ? 1 : done[2] < env.APPRENTICE_TWINS ? 2 : null;
+      if (length) current = await newSeries(userId, length, daysAgo(d, 7), 'AP');
+    }
+    const verdict = fails.includes(d) ? 'fail' : 'pass';
+    const draw = await reading(userId, daysAgo(d, 8), { verdict, seriesId: current?.id ?? null });
     if (n % 2 === 0) await note(userId, draw, NOTES[n % NOTES.length]);
     n += 1;
+    if (!current) continue;
+    if (verdict === 'fail') {
+      await db.series.fail(current.id, draw.judgedAt);
+      current = null;
+    } else {
+      const { series: after } = await db.series.revealNext(current.id, draw.id, draw.judgedAt);
+      if (after.status === 'completed') {
+        done[after.length] += 1;
+        current = null;
+      }
+    }
   }
 }
 
-/** A series of `length` passed readings, one a day, the last on `completedDaysAgo`. Resolves to its id. */
-async function completedSeries(userId, length, completedDaysAgo, refCode) {
+/** A new active series of `length`, started at `startedAt`. */
+function newSeries(userId, length, startedAt, refCode) {
   const option = series.OPTIONS.find((o) => o.length === length);
-  const firstDay = completedDaysAgo + length - 1;
-  const startedAt = daysAgo(firstDay, 7);
-  const s = await db.series.create(userId, {
+  return db.series.create(userId, {
     length,
     rows: option.rows,
     cols: option.cols,
@@ -217,6 +240,12 @@ async function completedSeries(userId, length, completedDaysAgo, refCode) {
     refCode,
     deadlineAt: new Date(startedAt.getTime() + 12 * HOUR),
   });
+}
+
+/** A series of `length` passed readings, one a day, the last on `completedDaysAgo`. Resolves to its id. */
+async function completedSeries(userId, length, completedDaysAgo, refCode) {
+  const firstDay = completedDaysAgo + length - 1;
+  const s = await newSeries(userId, length, daysAgo(firstDay, 7), refCode);
   for (let i = 0; i < length; i += 1) {
     const draw = await reading(userId, daysAgo(firstDay - i, 8), { seriesId: s.id });
     if (i === 0) await note(userId, draw, NOTES[(length + i) % NOTES.length]);

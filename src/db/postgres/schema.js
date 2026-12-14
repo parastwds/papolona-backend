@@ -329,7 +329,7 @@ const clueDraws = pgTable(
     generatedAt: at('generated_at').notNull(),
     nextAvailableAt: at('next_available_at').notNull(),
     // The user's interpretation of the clue and the AI judge's verdict on it (the latest attempt), all null
-    // until it is judged. A fail closes the reading (failedAt) until a contest passes it. A pass is one day of probation.
+    // until it is judged. A fail closes the reading (failedAt) until a contest passes it.
     interpretation: text('interpretation'),
     interpretationSource: text('interpretation_source'),
     verdict: text('verdict'),
@@ -341,9 +341,9 @@ const clueDraws = pgTable(
     // When the reading failed (its first fail closes it); kept if a contest later passes it.
     failedAt: at('failed_at'),
     // Contests: how many times a failed reading was reworked and judged again (CONTEST_ATTEMPTS at most,
-    // within CONTEST_WINDOW_DAYS of failedAt), and when the last one was.
+    // within CONTEST_WINDOW_HOURS of failedAt), and when the last one was.
     contestAttempts: integer('contest_attempts').notNull().default(0),
-    // When the "last hour to complete it" warning was emailed (null until then).
+    // When the "minutes left to complete it" warning was emailed (null until then).
     deadlineWarnedAt: at('deadline_warned_at'),
     // How eerie (uncanny, synchronous) and how satisfying the reading felt, 1–10: rated by the user after
     // the reading, and by the AI judge from the interpretation. Null until rated.
@@ -362,6 +362,9 @@ const clueDraws = pgTable(
     // contestText: from when a contest was a message emailed to Papolona (no longer written).
     contestText: text('contest_text'),
     contestedAt: at('contested_at'),
+    // When the user paid for Papolona's advice on the reading's latest failed judgement: the advice is shown
+    // for judgements made before then. A later contest that fails again has new advice, unpaid.
+    adviceAt: at('advice_at'),
   },
   (t) => [
     index('clue_draws_user_generated_idx').on(t.userId, t.generatedAt.desc()),
@@ -714,6 +717,8 @@ const PENNY_REASONS = [
   'pack',
   'reading',
   'clue_prompt',
+  // Papolona's advice on a failed reading.
+  'advice',
   'message_request',
   'conversion',
   'membership',

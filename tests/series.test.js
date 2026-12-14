@@ -156,7 +156,7 @@ describe('NFT series', () => {
     expect(convert.body.error.code).toBe('NOT_MINT_ELIGIBLE');
   });
 
-  test('a reading not completed within 12 hours fails the series: its emblems stay, but it can never be an NFT', async () => {
+  test('a reading not completed within its 2 hours fails the series: its emblems stay, but it can never be an NFT', async () => {
     const { token, userId } = await member();
     const started = (await start(token, 6)).body.data.series;
     await reading(token); // passed: one emblem
@@ -179,7 +179,7 @@ describe('NFT series', () => {
     expect((await start(token, 2)).status).toBe(201);
   });
 
-  test('a failed reading left alone past 12 hours fails the series; there is no limit between readings', async () => {
+  test('a failed reading left alone past its 2 hours fails the series; there is no limit between readings', async () => {
     const { token, userId } = await member();
     await start(token, 12);
     // No reading yet: the series waits however long it takes.
@@ -197,7 +197,7 @@ describe('NFT series', () => {
     expect((await list(token)).body.data.series).toEqual([expect.objectContaining({ status: 'failed', revealedCount: 1 })]);
   });
 
-  test('each reading moves the deadline to 12 hours after it', async () => {
+  test('each reading moves the deadline to 2 hours after it', async () => {
     const { token } = await member();
     await start(token, 6);
     const { draw } = await reading(token);

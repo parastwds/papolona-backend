@@ -73,7 +73,7 @@ const HISTORY_PAGE_SIZE = 20;
 
 // A reading is judged once: a fail closes it at once, labelled failed, and a member's series it belonged to
 // fails with it. It may then be contested: reworked and judged again by the AI, up to CONTEST_ATTEMPTS
-// times within CONTEST_WINDOW_DAYS of failing (see contest).
+// times within CONTEST_WINDOW_HOURS of failing (see contest); after that it has failed for good.
 const MAX_READING_ATTEMPTS = 1;
 // A reading must be completed (passed) within READING_WINDOW_HOURS of its draw, or it fails.
 const windowMs = () => env.READING_WINDOW_HOURS * 60 * 60 * 1000;
@@ -93,6 +93,20 @@ const readingExpired = () =>
 const PROMPT_TIMING = { delayMinutes: 5 };
 const promptAvailableAt = (draw) => new Date(new Date(draw.generatedAt).getTime() + PROMPT_TIMING.delayMinutes * 60 * 1000);
 
+/**
+ * Whether the advice on a failed reading's latest judgement has been paid for: Papolona's feedback on a fail
+ * (why it failed, how to improve it) is shown only then. A pass's feedback is always shown.
+ */
+const adviceTaken = (draw) =>
+  Boolean(draw.adviceAt && draw.interpretation?.judgedAt && new Date(draw.adviceAt) >= new Date(draw.interpretation.judgedAt));
+
+/** The judgement for the app: a fail's feedback stays hidden (null) until its advice is paid for. */
+const publicInterpretation = (draw) => {
+  const judged = draw.interpretation;
+  if (!judged || judged.verdict !== 'fail' || adviceTaken(draw)) return judged ?? null;
+  return { ...judged, feedback: null };
+};
+
 const toPublicDraw = (draw) =>
   draw
     ? {
@@ -100,7 +114,12 @@ const toPublicDraw = (draw) =>
         clue: draw.clue,
         question: draw.question,
         generatedAt: draw.generatedAt,
-        interpretation: draw.interpretation ?? null,
+        interpretation: publicInterpretation(draw),
+        // On a fail: Papolona's advice, and whether it has been paid for (its feedback then shows).
+        advice:
+          draw.interpretation?.verdict === 'fail'
+            ? { taken: adviceTaken(draw), price: env.PENNY_ADVICE_PRICE }
+            : null,
         // Complete (pass) it by deadlineAt, or it fails (expired).
         deadlineAt: deadlineOf(draw),
         expired: isExpired(draw),
@@ -126,13 +145,13 @@ const toPublicDraw = (draw) =>
       }
     : null;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** Until when a failed reading may be contested: CONTEST_WINDOW_DAYS after it failed. */
+const HOUR_MS = 60 * 60 * 1000;
+/** Until when a failed reading may be contested: CONTEST_WINDOW_HOURS after it failed. */
 const contestUntil = (draw) =>
-  draw.failedAt ? new Date(new Date(draw.failedAt).getTime() + env.CONTEST_WINDOW_DAYS * DAY_MS) : null;
+  draw.failedAt ? new Date(new Date(draw.failedAt).getTime() + env.CONTEST_WINDOW_HOURS * HOUR_MS) : null;
 
 /**
- * Whether a reading may be contested now: it is still a fail (judged and closed), within CONTEST_WINDOW_DAYS
+ * Whether a reading may be contested now: it is still a fail (judged and closed), within CONTEST_WINDOW_HOURS
  * of failing, with a contest left. A reading that ran out of time without being judged has nothing to
  * contest.
  */
@@ -156,7 +175,7 @@ const contestOf = (draw) =>
 
 /**
  * Contests a failed reading: the member's reworked interpretation is judged again by the AI. Up to
- * CONTEST_ATTEMPTS times, within CONTEST_WINDOW_DAYS of failing; any of the user's readings, not only the
+ * CONTEST_ATTEMPTS times, within CONTEST_WINDOW_HOURS of failing; any of the user's readings, not only the
  * latest. A pass makes it a passed reading in every way: it counts toward the apprenticeship, and in a
  * series it earns its emblem (see series.onContestPassed). Nothing is used if the judge can't be reached.
  * Resolves to { reading, series, probation }. 404 READING_NOT_FOUND, 409 CANNOT_CONTEST.
@@ -169,7 +188,7 @@ async function contest(user, drawId, { text, source }) {
       ? 'Only a failed reading can be contested.'
       : (draw.contestAttempts ?? 0) >= env.CONTEST_ATTEMPTS
       ? `This reading has been contested ${env.CONTEST_ATTEMPTS} times, the most allowed.`
-      : `A failed reading can be contested within ${env.CONTEST_WINDOW_DAYS} days.`;
+      : `A failed reading can be contested within ${env.CONTEST_WINDOW_HOURS} hours of failing. This one has failed for good.`;
     throw ApiError.conflict('CANNOT_CONTEST', reason);
   }
 
@@ -230,13 +249,43 @@ async function getPromptAllowance(user, now = new Date()) {
  */
 async function getStatus(userId) {
   const now = new Date();
-  const [user, draw] = await Promise.all([db.users.findById(userId), db.clueDraws.latestForUser(userId)]);
+  const [user, draw, limit] = await Promise.all([
+    db.users.findById(userId),
+    db.clueDraws.latestForUser(userId),
+    readingLimit(userId, now),
+  ]);
   return {
-    canGenerate: !draw || Boolean(draw.interpretation) || isExpired(draw, now),
+    canGenerate: (!draw || Boolean(draw.interpretation) || isExpired(draw, now)) && limit.remaining > 0,
     lastClue: toPublicDraw(draw),
     prompts: await getPromptAllowance(user, now),
+    limit,
   };
 }
+
+/**
+ * How many clues the user may still draw: at most READINGS_PER_PERIOD in any READING_PERIOD_HOURS. Resolves
+ * to { max, periodHours, used, remaining, nextAt }: nextAt is when the next one opens once none remain (the
+ * oldest of the last READINGS_PER_PERIOD draws, plus the period), else null.
+ */
+async function readingLimit(userId, now = new Date()) {
+  const periodMs = env.READING_PERIOD_HOURS * 60 * 60 * 1000;
+  const max = env.READINGS_PER_PERIOD;
+  const times = await db.clueDraws.drawTimesSince(userId, new Date(now.getTime() - periodMs));
+  const used = times.length;
+  const remaining = Math.max(0, max - used);
+  const nextAt = remaining > 0 ? null : new Date(new Date(times[max - 1]).getTime() + periodMs);
+  return { max, periodHours: env.READING_PERIOD_HOURS, used, remaining, nextAt };
+}
+
+const readingLimitReached = (limit) => {
+  const at = limit.nextAt.toISOString();
+  return new ApiError(
+    409,
+    'READING_LIMIT',
+    `You can draw ${limit.max} clues in ${limit.periodHours} hours. Your next one opens at ${at}.`,
+    { limit },
+  );
+};
 
 /** The user's readings (question, clue and judged interpretation), newest first; pass nextCursor as `before`. */
 async function listHistory(userId, { before, limit = HISTORY_PAGE_SIZE }) {
@@ -245,8 +294,9 @@ async function listHistory(userId, { before, limit = HISTORY_PAGE_SIZE }) {
 }
 
 /**
- * The user's interpretation of their latest clue, judged by the AI. A pass is one more reading toward
- * graduation. A fail closes the reading, labelled failed (a member's series it was drawn in fails too); it
+ * The user's interpretation of their latest clue, judged by the AI. A pass reveals a tile of the series it
+ * was drawn in (for an apprentice, a step toward graduation). A fail closes the reading, labelled failed (the
+ * series it was drawn in fails too); it
  * can then be contested (see contest). Not after READING_WINDOW_HOURS from the draw (409 READING_EXPIRED):
  * the reading has failed. Nothing is saved if the judge can't be reached, so they can retry.
  */
@@ -283,11 +333,10 @@ async function interpret(userId, drawId, { text, source }) {
   // Another request judged this attempt first.
   if (!saved) throw ApiError.conflict('ALREADY_JUDGED', 'This attempt has already been judged.');
 
-  // A pass in an NFT series reveals its next tile; a member's last failed attempt fails the series.
+  // A pass in a series reveals its next tile; a last failed attempt fails the series.
   const user = await db.users.findById(userId);
   const { series: progress, tileIndex } = await series.onJudged(userId, saved, {
     outOfAttempts: attemptsLeft(saved) <= 0,
-    member: user?.status === 'member',
   });
   return {
     reading: toPublicDraw({ ...saved, tileIndex: tileIndex ?? saved.tileIndex }),
@@ -358,8 +407,8 @@ async function prompt(userId, drawId) {
 }
 
 /**
- * A six-letter clue drawn from quantum random numbers for the user's question. No limit on readings, but no
- * skipping either: only the latest clue can be interpreted, so it must be interpreted (and judged) before
+ * A six-letter clue drawn from quantum random numbers for the user's question. At most READINGS_PER_PERIOD in
+ * any READING_PERIOD_HOURS (409 READING_LIMIT), and no skipping either: only the latest clue can be interpreted, so it must be interpreted (and judged) before
  * another is drawn. A failed reading with attempts left may be resubmitted, or left for a new one.
  */
 async function generateClue(userId, { question }) {
@@ -378,11 +427,15 @@ async function generateClue(userId, { question }) {
       lastClue: toPublicDraw(latest),
     });
   }
+  // Six clues in twelve hours: the seventh waits until the first is twelve hours old.
+  const limit = await readingLimit(userId, now);
+  if (limit.remaining <= 0) throw readingLimitReached(limit);
   // Each reading costs a few pennies, given back when the clue can't be drawn.
   const { draw, active } = await pennies.chargeFor(userId, env.PENNY_READING_PRICE, 'reading', async () => {
     const clue = await drawLetters();
-    // A reading drawn during an NFT series belongs to it, and moves its deadline on.
-    const current = await series.seriesForNewDraw(userId, now);
+    // A reading drawn during a series belongs to it, and moves its deadline on. An apprentice's reading
+    // always belongs to one: the Single or Twin their apprenticeship is at.
+    const current = await series.seriesForNewDraw(reader ?? { id: userId }, now);
     const created = await db.clueDraws.createUnlessOpen({
       userId,
       clue,
@@ -405,6 +458,28 @@ async function generateClue(userId, { question }) {
   return { ...toPublicDraw(draw), series: progress };
 }
 
+/**
+ * Papolona's advice on a failed reading's latest judgement: why it failed and how to improve it, for
+ * PENNY_ADVICE_PRICE pennies. Paying again for the same judgement is free (it is already shown). Any of the
+ * user's failed readings. Resolves to { reading }. 404 READING_NOT_FOUND, 409 NO_ADVICE (not a fail), 402
+ * NOT_ENOUGH_PENNIES.
+ */
+async function takeAdvice(userId, drawId) {
+  const draw = await db.clueDraws.findOwn(userId, drawId);
+  if (!draw) throw ApiError.notFound('READING_NOT_FOUND', 'Reading not found.');
+  if (draw.interpretation?.verdict !== 'fail') {
+    throw ApiError.conflict('NO_ADVICE', 'Advice is offered on a reading that failed.');
+  }
+  if (adviceTaken(draw)) return { reading: toPublicDraw(draw) };
+  const saved = await pennies.chargeFor(userId, env.PENNY_ADVICE_PRICE, 'advice', async () => {
+    const result = await db.clueDraws.saveAdvice(userId, drawId, new Date());
+    // Another request paid first: this one is free.
+    if (!result && env.PENNY_ADVICE_PRICE) await db.pennies.credit(userId, env.PENNY_ADVICE_PRICE, 'refund');
+    return result;
+  });
+  return { reading: toPublicDraw(saved ?? (await db.clueDraws.findOwn(userId, drawId))) };
+}
+
 /** The user's own satisfaction (and optionally eeriness) rating, 1–10, of one of their readings; they may change it. */
 async function rate(userId, drawId, { eeriness, satisfaction }) {
   const saved = await db.clueDraws.saveUserRating(userId, drawId, { eeriness, satisfaction, ratedAt: new Date() });
@@ -414,6 +489,7 @@ async function rate(userId, drawId, { eeriness, satisfaction }) {
 
 module.exports = {
   rate,
+  takeAdvice,
   contest,
   generateClue,
   getStatus,

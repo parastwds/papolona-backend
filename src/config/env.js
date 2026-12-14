@@ -67,11 +67,10 @@ const schema = z.object({
   QRNG_API_URL: z.string().url().default('https://api.quantumnumbers.anu.edu.au?length=10&type=hex8&size=2'),
   QRNG_API_KEY: z.string().optional(),
   // There is no limit on readings, but each clue must be interpreted before the next is drawn.
-  // The apprenticeship (probation): it lasts at least PROBATION_DAYS from sign-up, and completes once the
-  // passed readings reach at least PROBATION_READINGS and are a multiple of PROBATION_STEP (30, 33, 36…).
-  PROBATION_DAYS: z.coerce.number().int().nonnegative().default(28),
-  PROBATION_READINGS: z.coerce.number().int().positive().default(30),
-  PROBATION_STEP: z.coerce.number().int().positive().default(3),
+  // The apprenticeship (probation): APPRENTICE_SINGLES Single series completed (each reading passed by the
+  // judge), then APPRENTICE_TWINS Twin series, in that order. No minimum number of days.
+  APPRENTICE_SINGLES: z.coerce.number().int().nonnegative().default(10),
+  APPRENTICE_TWINS: z.coerce.number().int().nonnegative().default(10),
 
   // Membership is free once probation is complete. Members pay only to publish a completed series to
   // the public collective artwork.
@@ -106,6 +105,8 @@ const schema = z.object({
   PENNY_DAILY_BONUS: z.coerce.number().int().nonnegative().default(10),
   PENNY_READING_PRICE: z.coerce.number().int().nonnegative().default(10),
   PENNY_PROMPT_PRICE: z.coerce.number().int().nonnegative().default(5),
+  // Papolona's advice on a failed reading (why it failed, how to improve it): shown only once paid for.
+  PENNY_ADVICE_PRICE: z.coerce.number().int().nonnegative().default(10),
   PENNY_MESSAGE_REQUEST_PRICE: z.coerce.number().int().nonnegative().default(20),
   PENNY_PACK_CURRENCY: z.string().length(3).default('EUR'),
   // How often a Collector is reminded (by email) that they can start creating too.
@@ -131,9 +132,9 @@ const schema = z.object({
   // Where each retreat application is emailed. Unset = the SMTP account (SMTP_USER), else MAIL_FROM's address.
   RETREAT_APPLICATIONS_EMAIL: z.string().email().optional(),
   // A failed reading is closed at once, but may be contested: reworked and judged again by the AI, up to
-  // CONTEST_ATTEMPTS times within CONTEST_WINDOW_DAYS of failing. A pass makes it a passed reading.
-  CONTEST_WINDOW_DAYS: z.coerce.number().positive().default(90),
-  CONTEST_ATTEMPTS: z.coerce.number().int().positive().default(3),
+  // CONTEST_ATTEMPTS times within CONTEST_WINDOW_HOURS of failing; after that it has failed for good. A pass makes it a passed reading.
+  CONTEST_WINDOW_HOURS: z.coerce.number().positive().default(2),
+  CONTEST_ATTEMPTS: z.coerce.number().int().positive().default(2),
   // Papolona's share of each marketplace sale, in percent; the seller gets the rest.
   MARKET_FEE_PERCENT: z.coerce.number().int().min(0).max(100).default(50),
   // A new listing is first an auction for Collectors, for this many days; the highest bid wins. With no
@@ -150,8 +151,12 @@ const schema = z.object({
   ADOPTION_REMINDER_DAYS: z.coerce.number().positive().default(3),
   FOUNDER_ROYALTY_PERCENT: z.coerce.number().int().min(0).max(50).default(10),
   // A reading must be completed (passed) within this long of drawing its clue, or it fails; a member's
-  // series it was drawn in fails with it. A warning goes out when the last hour starts.
-  READING_WINDOW_HOURS: z.coerce.number().positive().default(12),
+  // series it was drawn in fails with it. A warning goes out READING_WARNING_MINUTES before the end.
+  READING_WINDOW_HOURS: z.coerce.number().positive().default(2),
+  READING_WARNING_MINUTES: z.coerce.number().positive().default(15),
+  // At most READINGS_PER_PERIOD clues drawn in any READING_PERIOD_HOURS: the 7th opens 12 hours after the 1st.
+  READINGS_PER_PERIOD: z.coerce.number().int().positive().default(6),
+  READING_PERIOD_HOURS: z.coerce.number().positive().default(12),
 
   // The model that refines journal days and asks reflective questions about them.
   // Claude when ANTHROPIC_API_KEY is set; otherwise Ollama; empty OLLAMA_URL too = insights answer 503.

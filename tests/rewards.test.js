@@ -92,13 +92,17 @@ describe('rewards', () => {
     expect((await api().get('/api/v1/artwork/badges/me').set(bearer(token))).body.data.badges).toEqual([]);
   });
 
-  test('mint choice: completed 3/6/12/24 series only', async () => {
+  test('mint choice: completed 3/6/12/24 series only; a Twin joins the collective artwork all the same', async () => {
     const { token } = await member();
     const twin = await complete(token, 2);
     const refused = await mintChoice(token, twin.id, 'mint');
     expect(refused.status).toBe(403);
     expect(refused.body.error.code).toBe('NOT_MINT_ELIGIBLE');
-    expect((await publish(token, twin.id)).body.error.code).toBe('NOT_PUBLISHABLE');
+    const shown = await publish(token, twin.id);
+    expect(shown.status).toBe(201);
+    expect(shown.body.data.series).toMatchObject({ length: 2, publishedAt: expect.any(String), convertedAt: null });
+    const wall = (await api().get('/api/v1/artwork/wall').set(bearer(token))).body.data;
+    expect(JSON.stringify(wall)).toContain(twin.id);
 
     const triple = await complete(token, 3);
     expect((await mintChoice(token, triple.id, 'bogus')).status).toBe(400);

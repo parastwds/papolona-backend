@@ -6,19 +6,11 @@ beforeAll(() => setupDB('membership'));
 beforeEach(resetData);
 afterAll(teardownDB);
 
-const realRequired = env.PROBATION_READINGS;
-beforeEach(() => {
-  env.PROBATION_READINGS = 3;
-});
-afterAll(() => {
-  env.PROBATION_READINGS = realRequired;
-});
-
-// Signed up long enough ago that the apprenticeship's days are done: only the readings decide.
-async function signedIn({ passed = 0 } = {}) {
+// `singles`: Singles completed; `graduated`: the whole apprenticeship (its Singles, then its Twins).
+async function signedIn({ singles = 0, graduated = false } = {}) {
   const { tokens, user } = await registerUser();
-  await db.testing.backdateUser(user.id, env.PROBATION_DAYS);
-  if (passed) await db.testing.addPassedReadings(user.id, passed);
+  if (graduated) await db.testing.completeApprenticeship(user.id);
+  else if (singles) await db.testing.addCompletedSeries(user.id, 1, singles);
   return { token: tokens.accessToken, userId: user.id };
 }
 
@@ -33,14 +25,14 @@ describe('membership', () => {
   });
 
   test('during probation: free, but cannot join yet', async () => {
-    const { token } = await signedIn({ passed: 1 });
+    const { token } = await signedIn({ singles: 1 });
     const res = await status(token);
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({
       status: 'probation',
       isMember: false,
       memberSince: null,
-      probation: { readingsDone: 1, readingsRequired: 3, complete: false },
+      probation: { stage: 'single', singlesDone: 1, singlesRequired: 10, twinsDone: 0, complete: false },
       free: true,
       price: null,
       canJoin: false,
@@ -52,7 +44,7 @@ describe('membership', () => {
   });
 
   test('after probation: joining as a Collector is free and makes the user a member', async () => {
-    const { token, userId } = await signedIn({ passed: 3 });
+    const { token, userId } = await signedIn({ graduated: true });
     expect((await status(token)).body.data.canJoin).toBe(true);
     // A membership is compulsory.
     const without = await join(token);
@@ -71,7 +63,7 @@ describe('membership', () => {
   });
 
   test('joining twice: the second is refused', async () => {
-    const { token } = await signedIn({ passed: 3 });
+    const { token } = await signedIn({ graduated: true });
     const [first, second] = await Promise.all([join(token, { type: 'collector' }), join(token, { type: 'collector' })]);
     expect([first.status, second.status].sort()).toEqual([201, 409]);
     const again = await join(token, { type: 'collector' });
@@ -79,7 +71,7 @@ describe('membership', () => {
   });
 
   test('the three memberships, and the one the cohort suggests', async () => {
-    const { token, userId } = await signedIn({ passed: 3 });
+    const { token, userId } = await signedIn({ graduated: true });
     const data = (await status(token)).body.data;
     expect(data.membershipType).toBeNull();
     // Priced in Papolona pennies.
@@ -94,7 +86,7 @@ describe('membership', () => {
   });
 
   test('a new Creator starts provisional: free, Single, Twin and Level 1 only; Collector is free', async () => {
-    const creator = await signedIn({ passed: 3 });
+    const creator = await signedIn({ graduated: true });
     expect((await join(creator.token, { type: 'castle' })).status).toBe(400);
     const joined = await join(creator.token, { type: 'creator' });
     expect(joined.status).toBe(201);
@@ -113,14 +105,14 @@ describe('membership', () => {
     const me = await api().get('/api/v1/users/me').set(bearer(creator.token));
     expect(me.body.data.user.membershipType).toBe('creator');
 
-    const collector = await signedIn({ passed: 3 });
+    const collector = await signedIn({ graduated: true });
     const free = await join(collector.token, { type: 'collector' });
     expect(free.body.data).toMatchObject({ payment: null, membership: { membershipType: 'collector' } });
     expect(await db.payments.list(collector.userId)).toHaveLength(0);
   });
 
   test('members choose or change their membership later', async () => {
-    const { token, userId } = await signedIn({ passed: 3 });
+    const { token, userId } = await signedIn({ graduated: true });
     expect((await choose(token, 'explorer')).body.error.code).toBe('MEMBERSHIP_REQUIRED');
     await join(token, { type: 'collector' });
     // Collectors are invited to create.
@@ -154,7 +146,7 @@ describe('membership', () => {
   });
 
   test('the old checkout route joins too, with a membership', async () => {
-    const { token, userId } = await signedIn({ passed: 3 });
+    const { token, userId } = await signedIn({ graduated: true });
     const res = await api().post('/api/v1/membership/checkout').set(bearer(token)).send({ type: 'collector' });
     expect(res.status).toBe(201);
     expect(res.body.data).toMatchObject({ payment: null, membership: { status: 'member' } });
@@ -173,7 +165,7 @@ describe('standing: Creators and Collectors keep their membership by meeting its
   });
 
   async function memberAs(type) {
-    const member = await signedIn({ passed: 3 });
+    const member = await signedIn({ graduated: true });
     await join(member.token, { type });
     return member;
   }

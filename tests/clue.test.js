@@ -111,6 +111,7 @@ describe('POST /clue-string', () => {
       question: QUESTION,
       generatedAt: expect.any(String),
       interpretation: null,
+      advice: null,
       deadlineAt: expect.any(String),
       expired: false,
       attempts: 0,
@@ -118,14 +119,15 @@ describe('POST /clue-string', () => {
       maxAttempts: 1,
       promptAvailableAt: expect.any(String),
       ratings: null,
-      seriesId: null,
+      // An apprentice's first clue starts their first Single.
+      seriesId: expect.any(String),
       tileIndex: null,
       prompt: null,
       failedAt: null,
       passedOnContest: false,
       contest: null,
       canContest: false,
-      series: null,
+      series: expect.objectContaining({ length: 1, label: 'Single', status: 'active', revealedCount: 0 }),
     });
     expect(res.headers['cache-control']).toBe('no-store');
   });
@@ -178,6 +180,7 @@ describe('GET /clue-string', () => {
       canGenerate: true,
       lastClue: null,
       prompts: { stage: 'apprentice', limit: 90, used: 0, remaining: 90, resetsAt: expect.any(String) },
+      limit: { max: 1000, periodHours: 12, used: 0, remaining: 1000, nextAt: null },
     });
   });
 
@@ -192,6 +195,7 @@ describe('GET /clue-string', () => {
       question: QUESTION,
       generatedAt: expect.any(String),
       interpretation: null,
+      advice: null,
       deadlineAt: expect.any(String),
       expired: false,
       attempts: 0,
@@ -199,7 +203,7 @@ describe('GET /clue-string', () => {
       maxAttempts: 1,
       promptAvailableAt: expect.any(String),
       ratings: null,
-      seriesId: null,
+      seriesId: expect.any(String),
       tileIndex: null,
       prompt: null,
       failedAt: null,
@@ -235,7 +239,7 @@ describe('GET /clue-string/history', () => {
       'Question number 3?',
       'Question number 2?',
     ]);
-    expect(Object.keys(first.body.data.readings[0]).sort()).toEqual(['attempts', 'attemptsLeft', 'canContest', 'clue', 'contest', 'deadlineAt', 'expired', 'failedAt', 'generatedAt', 'id', 'interpretation', 'maxAttempts', 'passedOnContest', 'prompt', 'promptAvailableAt', 'question', 'ratings', 'seriesId', 'tileIndex']);
+    expect(Object.keys(first.body.data.readings[0]).sort()).toEqual(['advice', 'attempts', 'attemptsLeft', 'canContest', 'clue', 'contest', 'deadlineAt', 'expired', 'failedAt', 'generatedAt', 'id', 'interpretation', 'maxAttempts', 'passedOnContest', 'prompt', 'promptAvailableAt', 'question', 'ratings', 'seriesId', 'tileIndex']);
     expect(first.body.data.nextCursor).toBe(first.body.data.readings[2].id);
 
     const second = (await history(tokens.accessToken, `?limit=3&before=${first.body.data.nextCursor}`)).body.data;
@@ -268,88 +272,111 @@ describe('GET /users/me/probation', () => {
     expect(res.body.data).toEqual({
       status: 'probation',
       readingsDone: 0,
-      readingsRequired: 30,
-      readingsStep: 3,
-      readingsTarget: 30,
-      readingsMet: false,
-      daysDone: 0,
-      daysRequired: 28,
-      daysMet: false,
-      endsAt: expect.any(String),
+      stage: 'single',
+      singlesDone: 0,
+      singlesRequired: 10,
+      twinsDone: 0,
+      twinsRequired: 10,
+      current: null,
       complete: false,
     });
-    const days = (new Date(res.body.data.endsAt) - Date.now()) / (24 * 60 * 60 * 1000);
-    expect(days).toBeGreaterThan(27.9);
-    expect(days).toBeLessThanOrEqual(28);
   });
 
-  test('complete after 28 days with 30 or more passed readings in a multiple of three', async () => {
+  test('10 Singles, then 10 Twins, complete it: no days to wait, and loose readings do not count', async () => {
     const { tokens, user } = await registerUser();
     const now = async () => (await probation(tokens.accessToken)).body.data;
 
-    // 30 readings on day 0: the readings are there, the days are not.
-    await db.testing.addPassedReadings(user.id, 30);
-    expect(await now()).toMatchObject({ readingsDone: 30, readingsTarget: 30, readingsMet: true, daysMet: false, complete: false });
+    // Passed readings outside a Single or Twin are not the apprenticeship.
+    await db.testing.addPassedReadings(user.id, 40);
+    expect(await now()).toMatchObject({ readingsDone: 40, stage: 'single', singlesDone: 0, complete: false });
 
-    await db.testing.backdateUser(user.id, 28);
-    expect(await now()).toMatchObject({ daysDone: 28, daysMet: true, complete: true });
-
-    // 31 and 32 are not multiples of three: they wait for 33.
-    await db.testing.addPassedReadings(user.id, 1);
-    expect(await now()).toMatchObject({ readingsDone: 31, readingsTarget: 33, readingsMet: false, complete: false });
-    await db.testing.addPassedReadings(user.id, 1);
-    expect(await now()).toMatchObject({ readingsDone: 32, readingsTarget: 33, complete: false });
-    await db.testing.addPassedReadings(user.id, 1);
-    expect(await now()).toMatchObject({ readingsDone: 33, readingsTarget: 33, readingsMet: true, complete: true });
+    // Singles first: nine are not enough to move on to the Twins.
+    await db.testing.addCompletedSeries(user.id, 1, 9);
+    expect(await now()).toMatchObject({ stage: 'single', singlesDone: 9, twinsDone: 0, complete: false });
+    await db.testing.addCompletedSeries(user.id, 1, 1);
+    expect(await now()).toMatchObject({ stage: 'twin', singlesDone: 10, twinsDone: 0, complete: false });
+    await db.testing.addCompletedSeries(user.id, 2, 9);
+    expect(await now()).toMatchObject({ stage: 'twin', twinsDone: 9, complete: false });
+    await db.testing.addCompletedSeries(user.id, 2, 1);
+    // Signed up moments ago, and complete: the status stays until they join.
+    expect(await now()).toMatchObject({ status: 'probation', stage: 'complete', singlesDone: 10, twinsDone: 10, complete: true });
   });
 
-  test('after 28 days, fewer than 30 readings is not enough, even in a multiple of three', async () => {
-    const { tokens, user } = await registerUser();
-    await db.testing.backdateUser(user.id, 40);
-    await db.testing.addPassedReadings(user.id, 27);
-    expect((await probation(tokens.accessToken)).body.data).toMatchObject({
-      readingsDone: 27,
-      readingsTarget: 30,
-      daysDone: 40,
-      daysMet: true,
-      complete: false,
-    });
-  });
-
-  test('each passed interpretation is one reading; a fail or an uninterpreted clue is not; the target completes probation without changing the status', async () => {
-    const saved = { readings: env.PROBATION_READINGS, step: env.PROBATION_STEP, days: env.PROBATION_DAYS };
-    env.PROBATION_READINGS = 2;
-    env.PROBATION_STEP = 1;
-    env.PROBATION_DAYS = 0;
+  test('each clue goes into the next Single or Twin by itself: Singles first, then Twins, then readings stand alone', async () => {
+    const saved = { singles: env.APPRENTICE_SINGLES, twins: env.APPRENTICE_TWINS };
+    env.APPRENTICE_SINGLES = 2;
+    env.APPRENTICE_TWINS = 2;
     try {
       const { tokens } = await registerUser();
-      const drawAndInterpret = async () => {
-        const draw = await generate(tokens.accessToken);
-        return interpret(tokens.accessToken, draw.body.data.id);
-      };
+      const now = async () => (await probation(tokens.accessToken)).body.data;
+      const draw = async () => (await generate(tokens.accessToken)).body.data;
+      const pass = async (d) => (await interpret(tokens.accessToken, d.id)).body.data;
 
-      const open = await generate(tokens.accessToken); // drawn, not interpreted yet
-      expect((await probation(tokens.accessToken)).body.data.readingsDone).toBe(0);
+      // A drawn clue opens a Single; its pass completes it.
+      const first = await draw();
+      expect(first.series).toMatchObject({ length: 1, label: 'Single', status: 'active' });
+      expect(await now()).toMatchObject({ stage: 'single', current: { length: 1, label: 'Single', readingsDone: 0 } });
+      const judged = await pass(first);
+      expect(judged.series).toMatchObject({ length: 1, status: 'completed' });
+      expect(judged.probation).toMatchObject({ singlesDone: 1, current: null, complete: false });
 
-      judgeReply = failReply;
-      await interpret(tokens.accessToken, open.body.data.id);
-      expect((await probation(tokens.accessToken)).body.data.readingsDone).toBe(0);
+      await pass(await draw());
+      expect(await now()).toMatchObject({ stage: 'twin', singlesDone: 2, twinsDone: 0 });
 
-      judgeReply = passReply;
-      const passed = await drawAndInterpret();
-      expect(passed.body.data.probation).toMatchObject({ readingsDone: 1, readingsRequired: 2, complete: false });
+      // A Twin's two readings are drawn one after the other, in the same series.
+      const twinOne = await draw();
+      expect(twinOne.series).toMatchObject({ length: 2, label: 'Twin', status: 'active' });
+      await pass(twinOne);
+      expect(await now()).toMatchObject({ stage: 'twin', twinsDone: 0, current: { length: 2, readingsDone: 1 } });
+      const twinTwo = await draw();
+      expect(twinTwo.seriesId).toBe(twinOne.seriesId);
+      expect((await pass(twinTwo)).series).toMatchObject({ length: 2, status: 'completed' });
+      expect(await now()).toMatchObject({ twinsDone: 1, current: null });
 
-      await drawAndInterpret();
-      expect((await probation(tokens.accessToken)).body.data).toMatchObject({
-        status: 'probation',
-        readingsDone: 2,
-        readingsRequired: 2,
-        complete: true,
-      });
+      await pass(await draw());
+      await pass(await draw());
+      expect(await now()).toMatchObject({ status: 'probation', stage: 'complete', twinsDone: 2, complete: true, readingsDone: 6 });
+
+      // Done: readings until they join stand alone.
+      expect((await draw()).series).toBeNull();
     } finally {
-      env.PROBATION_READINGS = saved.readings;
-      env.PROBATION_STEP = saved.step;
-      env.PROBATION_DAYS = saved.days;
+      env.APPRENTICE_SINGLES = saved.singles;
+      env.APPRENTICE_TWINS = saved.twins;
+    }
+  });
+
+  test('a failed reading fails its Twin, which starts over; a contest that passes it restores the Twin', async () => {
+    const saved = env.APPRENTICE_SINGLES;
+    env.APPRENTICE_SINGLES = 0;
+    try {
+      const { tokens } = await registerUser();
+      const now = async () => (await probation(tokens.accessToken)).body.data;
+      const draw = async () => (await generate(tokens.accessToken)).body.data;
+
+      const one = await draw();
+      await interpret(tokens.accessToken, one.id);
+      const two = await draw();
+      judgeReply = failReply;
+      const failed = (await interpret(tokens.accessToken, two.id)).body.data;
+      expect(failed.series).toMatchObject({ length: 2, status: 'failed', revealedCount: 1 });
+      expect(failed.probation).toMatchObject({ stage: 'twin', twinsDone: 0, current: null });
+
+      // The next clue starts a new Twin.
+      judgeReply = passReply;
+      const again = await draw();
+      expect(again.series).toMatchObject({ length: 2, status: 'active', revealedCount: 0 });
+      expect(again.seriesId).not.toBe(one.seriesId);
+      await interpret(tokens.accessToken, again.id);
+
+      // Contesting the failed reading passes it: its Twin is complete after all.
+      const contested = await api()
+        .post(`/api/v1/clue-string/${two.id}/contest`)
+        .set(bearer(tokens.accessToken))
+        .send({ text: 'Each bite comes from the clue string and together they answer my question.', source: 'text' });
+      expect(contested.status).toBe(201);
+      expect(await now()).toMatchObject({ twinsDone: 1, current: { length: 2, readingsDone: 1 } });
+    } finally {
+      env.APPRENTICE_SINGLES = saved;
     }
   });
 
@@ -416,24 +443,27 @@ describe('POST /clue-string/:id/interpretation', () => {
 
     const res = await interpret(tokens.accessToken, draw.id, { text: 'I just feel good about today, nothing more.', source: 'text' });
     expect(res.status).toBe(201);
-    expect(res.body.data.reading.interpretation).toMatchObject({ verdict: 'fail', parts: [], feedback: 'You never used the clue letters.' });
+    // Papolona's advice (why it failed) is hidden until paid for.
+    expect(res.body.data.reading.interpretation).toMatchObject({ verdict: 'fail', parts: [], feedback: null });
     expect(res.body.data.reading).toMatchObject({
+      advice: { taken: false, price: 10 },
       attempts: 1,
       attemptsLeft: 0,
       failedAt: expect.any(String),
       canContest: true,
-      contest: { attempts: 0, attemptsLeft: 3, maxAttempts: 3, until: expect.any(String), lastAt: null },
+      contest: { attempts: 0, attemptsLeft: 2, maxAttempts: 2, until: expect.any(String), lastAt: null },
     });
     const until = new Date(res.body.data.reading.contest.until) - new Date(res.body.data.reading.failedAt);
-    expect(until).toBe(90 * 24 * 60 * 60 * 1000);
-    expect(res.body.data.probation.readingsDone).toBe(0);
-    expect(res.body.data.series).toBeNull();
+    expect(until).toBe(2 * 60 * 60 * 1000);
+    expect(res.body.data.probation).toMatchObject({ readingsDone: 0, singlesDone: 0, current: null });
+    // The Single it was drawn in fails with it.
+    expect(res.body.data.series).toMatchObject({ length: 1, status: 'failed' });
 
     // The Journal status and the readings list show it as contestable too.
     expect((await status(tokens.accessToken)).body.data.lastClue).toMatchObject({
       failedAt: expect.any(String),
       canContest: true,
-      contest: { attemptsLeft: 3 },
+      contest: { attemptsLeft: 2 },
     });
     const history = await api().get('/api/v1/clue-string/history').set(bearer(tokens.accessToken));
     expect(history.body.data.readings[0]).toMatchObject({ failedAt: expect.any(String), canContest: true });
@@ -449,12 +479,12 @@ describe('POST /clue-string/:id/interpretation', () => {
     expect((await generate(tokens.accessToken)).status).toBe(201);
   });
 
-  test('a reading not completed within 12 hours fails: no judgement or prompts, nothing to contest, and a new clue can be drawn', async () => {
+  test('a reading not completed within 2 hours fails: no judgement or prompts, nothing to contest, and a new clue can be drawn', async () => {
     const { tokens, user } = await registerUser();
     const draw = (await generate(tokens.accessToken)).body.data;
-    expect(new Date(draw.deadlineAt) - new Date(draw.generatedAt)).toBe(12 * 60 * 60 * 1000);
+    expect(new Date(draw.deadlineAt) - new Date(draw.generatedAt)).toBe(2 * 60 * 60 * 1000);
 
-    await db.testing.backdateDraws(user.id, 12 * 60 * 60 * 1000);
+    await db.testing.backdateDraws(user.id, 2 * 60 * 60 * 1000);
 
     const late = await interpret(tokens.accessToken, draw.id);
     expect(late.status).toBe(409);
@@ -469,15 +499,88 @@ describe('POST /clue-string/:id/interpretation', () => {
     expect((await generate(tokens.accessToken)).status).toBe(201);
   });
 
-  test('an uninterpreted clue past 12 hours no longer blocks the next one', async () => {
+  test('six clues in twelve hours: the seventh opens twelve hours after the first', async () => {
+    const saved = env.READINGS_PER_PERIOD;
+    env.READINGS_PER_PERIOD = 6;
+    try {
+      const { tokens, user } = await registerUser();
+      const hour = 60 * 60 * 1000;
+      for (let i = 0; i < 6; i += 1) {
+        const draw = (await generate(tokens.accessToken)).body.data;
+        await interpret(tokens.accessToken, draw.id);
+        // An hour apart: the first of the six is now 5 hours older than the last.
+        await db.testing.backdateDraws(user.id, hour);
+      }
+      const { body } = await status(tokens.accessToken);
+      expect(body.data.canGenerate).toBe(false);
+      expect(body.data.limit).toMatchObject({ max: 6, periodHours: 12, used: 6, remaining: 0, nextAt: expect.any(String) });
+      const refused = await generate(tokens.accessToken);
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe('READING_LIMIT');
+      // The first clue was drawn 6 hours ago: the seventh opens 6 hours from now.
+      const wait = new Date(body.data.limit.nextAt) - Date.now();
+      expect(wait).toBeGreaterThan(5.9 * hour);
+      expect(wait).toBeLessThanOrEqual(6 * hour);
+
+      // Twelve hours after the first, one opens again.
+      await db.testing.backdateDraws(user.id, 6 * hour);
+      expect((await status(tokens.accessToken)).body.data.limit).toMatchObject({ used: 5, remaining: 1, nextAt: null });
+      expect((await generate(tokens.accessToken)).status).toBe(201);
+    } finally {
+      env.READINGS_PER_PERIOD = saved;
+    }
+  });
+
+  test('an uninterpreted clue past its 2 hours no longer blocks the next one', async () => {
     const { tokens, user } = await registerUser();
     await generate(tokens.accessToken);
     expect((await generate(tokens.accessToken)).body.error.code).toBe('INTERPRET_FIRST');
-    await db.testing.backdateDraws(user.id, 12 * 60 * 60 * 1000 + 1000);
+    await db.testing.backdateDraws(user.id, 2 * 60 * 60 * 1000 + 1000);
     expect((await generate(tokens.accessToken)).status).toBe(201);
   });
 
-  test('a failed reading can be contested 3 times within 90 days: the AI judges it again, no email', async () => {
+  test('Papolona\'s advice on a fail costs 10 pennies, once per judgement; a pass\'s feedback is free', async () => {
+    const { tokens } = await registerUser();
+    const wallet = async () => (await api().get('/api/v1/pennies').set(bearer(tokens.accessToken))).body.data.balance;
+    const advice = (id) => api().post(`/api/v1/clue-string/${id}/advice`).set(bearer(tokens.accessToken));
+    const contest = (id) =>
+      api()
+        .post(`/api/v1/clue-string/${id}/contest`)
+        .set(bearer(tokens.accessToken))
+        .send({ text: 'Each byte comes from the clue string and together they answer my question.', source: 'text' });
+
+    // No advice on a pass: its feedback shows anyway.
+    const good = (await generate(tokens.accessToken)).body.data;
+    const passed = (await interpret(tokens.accessToken, good.id)).body.data.reading;
+    expect(passed.interpretation.feedback).toBe('You used every letter and joined the parts into one message.');
+    expect(passed.advice).toBeNull();
+    expect((await advice(good.id)).body.error.code).toBe('NO_ADVICE');
+
+    const draw = (await generate(tokens.accessToken)).body.data;
+    judgeReply = failReply;
+    await interpret(tokens.accessToken, draw.id);
+    const before = await wallet();
+
+    const bought = await advice(draw.id);
+    expect(bought.status).toBe(201);
+    expect(bought.body.data.reading).toMatchObject({
+      advice: { taken: true, price: 10 },
+      interpretation: { verdict: 'fail', feedback: 'You never used the clue letters.' },
+    });
+    expect(await wallet()).toBe(before - 10);
+    // Seen everywhere the reading is shown, and not charged twice.
+    expect((await status(tokens.accessToken)).body.data.lastClue.interpretation.feedback).toBe('You never used the clue letters.');
+    expect((await advice(draw.id)).status).toBe(201);
+    expect(await wallet()).toBe(before - 10);
+
+    // A contest that fails again has new advice, unpaid.
+    const again = (await contest(draw.id)).body.data.reading;
+    expect(again).toMatchObject({ advice: { taken: false }, interpretation: { verdict: 'fail', feedback: null } });
+    expect((await advice(draw.id)).body.data.reading.interpretation.feedback).toBe('You never used the clue letters.');
+    expect(await wallet()).toBe(before - 20);
+  });
+
+  test('a failed reading can be contested twice within 2 hours, then it has failed for good: the AI judges it again, no email', async () => {
     const { tokens, user } = await registerUser();
     const draw = (await generate(tokens.accessToken)).body.data;
     const contest = (id, text = 'Each bite comes from the clue string and together they answer my question.') =>
@@ -498,23 +601,24 @@ describe('POST /clue-string/:id/interpretation', () => {
     expect(first.body.data.reading).toMatchObject({
       interpretation: { verdict: 'fail' },
       canContest: true,
-      contest: { attempts: 1, attemptsLeft: 2, lastAt: expect.any(String) },
+      contest: { attempts: 1, attemptsLeft: 1, lastAt: expect.any(String) },
     });
-    await contest(draw.id);
+    const second = await contest(draw.id);
+    expect(second.body.data.reading).toMatchObject({ canContest: false, contest: { attempts: 2, attemptsLeft: 0 } });
     const third = await contest(draw.id);
-    expect(third.body.data.reading).toMatchObject({ canContest: false, contest: { attempts: 3, attemptsLeft: 0 } });
-    const fourth = await contest(draw.id);
-    expect(fourth.status).toBe(409);
-    expect(fourth.body.error.code).toBe('CANNOT_CONTEST');
-    expect(judgeCalls).toHaveLength(4);
+    expect(third.status).toBe(409);
+    expect(third.body.error.code).toBe('CANNOT_CONTEST');
+    expect(judgeCalls).toHaveLength(3);
     expect(outbox.length).toBe(mails);
 
-    // Past 90 days: closed for good.
+    // Within 2 hours it can still be contested; past 2 hours it has failed for good.
     await interpret(tokens.accessToken, late.id);
-    await db.testing.backdateDraws(user.id, 91 * 24 * 60 * 60 * 1000);
-    await db.testing.backdateFailures(user.id, 91 * 24 * 60 * 60 * 1000);
+    await db.testing.backdateFailures(user.id, 119 * 60 * 1000);
+    expect((await status(tokens.accessToken)).body.data.lastClue).toMatchObject({ canContest: true });
+    await db.testing.backdateFailures(user.id, 2 * 60 * 1000);
     const tooLate = await contest(late.id);
     expect(tooLate.status).toBe(409);
+    expect(tooLate.body.error.message).toMatch(/failed for good/);
 
     // Not someone else's reading.
     const other = await registerUser();

@@ -10,6 +10,7 @@ const legalService = require('../app/legal.service');
 const sessions = require('../auth/session.service');
 const confirmation = require('./confirmation.service');
 const journal = require('../journal/journal.service');
+const series = require('../series/series.service');
 const { hashPassword, userPayload, mailSafely } = require('../auth/auth.service');
 
 async function legalStatus(user) {
@@ -27,45 +28,17 @@ async function getMe(user) {
   return { user: await userPayload(user), settings: user.settings, legal: await legalStatus(user) };
 }
 
-const DAY = 24 * 60 * 60 * 1000;
-
-/** The first count of passed readings that qualifies from `done` on: at least the minimum, and a multiple of the step. */
-function probationTarget(done) {
-  const step = env.PROBATION_STEP;
-  const from = Math.max(done, env.PROBATION_READINGS);
-  return Math.ceil(from / step) * step;
-}
-
 /**
- * Home screen: progress through the apprenticeship (probation). It lasts at least PROBATION_DAYS from
- * sign-up, and completes once the readings the AI judge passed are at least PROBATION_READINGS and a
- * multiple of PROBATION_STEP: 30, 33, 36… (31 or 32 wait for 33). Completing does not change the
- * status: the user then joins and chooses a membership.
+ * Home screen: progress through the apprenticeship (probation): Singles, then Twins (see
+ * series.apprenticeship). Completing does not change the status: the user then joins and chooses a
+ * membership. readingsDone is every reading the judge has passed, for display.
  */
 async function getProbation(user) {
-  // A reading counts once the AI judge passes its interpretation.
-  const readingsDone = await db.clueDraws.countPassed(user.id);
-  const startedAt = new Date(user.createdAt ?? Date.now());
-  const daysRequired = env.PROBATION_DAYS;
-  const daysDone = Math.max(0, Math.floor((Date.now() - startedAt.getTime()) / DAY));
-  const readingsTarget = probationTarget(readingsDone);
-  const readingsMet = readingsDone === readingsTarget;
-  const daysMet = daysDone >= daysRequired;
-  return {
-    status: user.status,
-    readingsDone,
-    // The minimum, and the count to reach next (the minimum, or the next multiple of the step above it).
-    readingsRequired: env.PROBATION_READINGS,
-    readingsStep: env.PROBATION_STEP,
-    readingsTarget,
-    readingsMet,
-    daysDone,
-    daysRequired,
-    daysMet,
-    // When the apprenticeship's days are up.
-    endsAt: new Date(startedAt.getTime() + daysRequired * DAY).toISOString(),
-    complete: user.status === 'member' || (readingsMet && daysMet),
-  };
+  const [readingsDone, progress] = await Promise.all([
+    db.clueDraws.countPassed(user.id),
+    series.apprenticeship(user),
+  ]);
+  return { status: user.status, readingsDone, ...progress };
 }
 
 const EMAIL_TAKEN = () => ApiError.conflict('EMAIL_TAKEN', 'Another account already uses this email.');

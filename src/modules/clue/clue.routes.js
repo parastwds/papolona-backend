@@ -97,7 +97,7 @@ router.post(
 
 /**
  * POST /clue-string/:id/contest — { text, source }: contests a failed reading with a reworked interpretation,
- * judged again by the AI (CONTEST_ATTEMPTS times at most, within CONTEST_WINDOW_DAYS of failing). A pass makes
+ * judged again by the AI (CONTEST_ATTEMPTS times at most, within CONTEST_WINDOW_HOURS of failing). A pass makes
  * it a passed reading. Returns { reading, series, probation }. 409 CANNOT_CONTEST, 404 READING_NOT_FOUND,
  * 503 when the judge can't be reached (nothing used).
  */
@@ -111,6 +111,21 @@ router.post(
     res
       .status(201)
       .json({ success: true, data: await clueService.contest(req.user, req.validatedParams.id, req.body) });
+  },
+);
+
+/**
+ * POST /clue-string/:id/advice — Papolona's advice on a failed reading (why it failed, how to improve it), for
+ * PENNY_ADVICE_PRICE pennies. Returns { reading } with its feedback. 409 NO_ADVICE, 402 NOT_ENOUGH_PENNIES,
+ * 404 READING_NOT_FOUND.
+ */
+router.post(
+  '/clue-string/:id/advice',
+  requireAuth,
+  noStore,
+  validate({ params: readingParams }),
+  async (req, res) => {
+    res.status(201).json({ success: true, data: await clueService.takeAdvice(req.user.id, req.validatedParams.id) });
   },
 );
 

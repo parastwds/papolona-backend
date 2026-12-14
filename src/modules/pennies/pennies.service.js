@@ -18,6 +18,7 @@ const { startOfUtcDay } = require('../../db/postgres/pennies');
 const prices = () => ({
   reading: env.PENNY_READING_PRICE,
   cluePrompt: env.PENNY_PROMPT_PRICE,
+  advice: env.PENNY_ADVICE_PRICE,
   messageRequest: env.PENNY_MESSAGE_REQUEST_PRICE,
 });
 

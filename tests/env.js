@@ -12,4 +12,6 @@ Object.assign(process.env, {
   RESET_CODE_RESEND_SECONDS: '30',
   LOGIN_MAX_FAILED_ATTEMPTS: '5',
   SMTP_HOST: '',
+  // Tests draw many clues quickly; the six-in-twelve-hours limit has its own test (clue.test.js).
+  READINGS_PER_PERIOD: '1000',
 });

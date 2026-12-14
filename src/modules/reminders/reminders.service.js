@@ -198,29 +198,33 @@ async function dispatchActive(now) {
 }
 
 const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
 // Matches clue.service: a reading is judged at most this many times.
 const MAX_READING_ATTEMPTS = 1;
 
 function lastHourMail({ name, clue }) {
   return {
-    subject: `Less than an hour left for your reading ${clue}`,
+    subject: `${env.READING_WARNING_MINUTES} minutes left for your reading ${clue}`,
     text: [
       `Hello ${name || 'there'},`,
       '',
-      `Your reading ${clue} has less than an hour left. Complete it in the Journal before its ${env.READING_WINDOW_HOURS} hours are up, or it fails (and so does the series it belongs to).`,
+      `Your reading ${clue} has ${env.READING_WARNING_MINUTES} minutes left. Complete it in the Journal before its time is up, or it fails (and so does the series it belongs to).`,
       '',
       'You get this email because series deadline emails are on. You can turn them off in the app: Profile > Notifications.',
     ].join('\n'),
   };
 }
 
-/** Emails each reading once as it enters the last hour of its window, while it can still be completed. */
+/**
+ * Emails each reading once as it enters the last READING_WARNING_MINUTES of its window, while it can still
+ * be completed.
+ */
 async function dispatchLastHour(now) {
   const result = { sent: 0, failed: 0 };
   const windowMs = env.READING_WINDOW_HOURS * HOUR_MS;
-  // Drawn between window and window-minus-an-hour ago: the last hour has started, the time is not up.
+  // Drawn between window and window-minus-the-warning ago: the warning time has started, the time is not up.
   const from = new Date(now.getTime() - windowMs);
-  const to = new Date(now.getTime() - windowMs + HOUR_MS);
+  const to = new Date(now.getTime() - windowMs + env.READING_WARNING_MINUTES * MINUTE_MS);
   const due = await db.clueDraws.lastHourCandidates(from, to, MAX_READING_ATTEMPTS, BATCH);
   for (const reading of due) {
     if (!(await db.clueDraws.claimDeadlineWarning(reading.id, now))) continue;

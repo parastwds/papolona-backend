@@ -48,9 +48,8 @@ const toPublished = (row) =>
 
 const publishedColumns = { series: S, ownerId: U.id, ownerName: U.name, creatorId: C.id, creatorName: C.name };
 
-// Only 3, 6, 12 and 24 reading series have an emblem, so only they are on the collective artwork.
-const EMBLEM_LENGTHS = [3, 6, 12, 24];
-const onWall = () => and(isNotNull(S.publishedAt), inArray(S.length, EMBLEM_LENGTHS));
+// On the collective artwork: every published series, Singles and Twins included.
+const onWall = () => isNotNull(S.publishedAt);
 
 const series = {
   async findActive(userId) {
@@ -67,6 +66,16 @@ const series = {
       .from(S)
       .where(and(eq(S.id, id), eq(S.userId, userId)));
     return toSeries(row ?? null);
+  },
+
+  /** How many series of each length the user has completed: { [length]: n }. */
+  async countCompletedByLength(userId) {
+    const rows = await db()
+      .select({ length: S.length, n: count() })
+      .from(S)
+      .where(and(eq(S.userId, userId), eq(S.status, 'completed')))
+      .groupBy(S.length);
+    return Object.fromEntries(rows.map((r) => [r.length, Number(r.n)]));
   },
 
   /** All the user's series, newest first, abandoned ones included (the service decides which to show). */

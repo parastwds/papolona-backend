@@ -119,7 +119,10 @@ router.get('/me/purchases', async (req, res) => {
   });
 });
 
-/** GET /users/me/probation — Home screen: { status, readingsDone, readingsRequired, complete }. */
+/**
+ * GET /users/me/probation — Home screen: { status, stage, singlesDone, singlesRequired, twinsDone, twinsRequired,
+ * current, readingsDone, complete }.
+ */
 router.get('/me/probation', async (req, res) => {
   res.json({ success: true, data: await usersService.getProbation(req.user) });
 });

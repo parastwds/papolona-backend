@@ -8,7 +8,8 @@ const { isCreativeInvestor } = require('../membership/creativeInvestor');
 
 /**
  * Series: after probation, a member may choose a run of 1, 2, 3, 6, 12 or 24 readings (Explorers: 1, 2 and
- * 3). Readings are the usual clue, interpretation and journal. In any series each reading the judge passes
+ * 3). An apprentice doesn't choose: the apprenticeship is made of Singles and then Twins, started for them
+ * as they draw (see apprenticeship). Readings are the usual clue, interpretation and journal. In any series each reading the judge passes
  * earns one butterfly emblem, filling one tile of the series' grid in a random
  * order; a fail earns nothing, and the member may resubmit it or move on to the next clue. A reading that
  * fails all its attempts (see clue.service) fails the whole series. The complete set of emblems is one NFT;
@@ -73,7 +74,8 @@ const optionFor = (length) => OPTIONS.find((o) => o.length === length);
 const ARTWORK_COUNT = 15;
 const ARTWORK_KEYS = Array.from({ length: ARTWORK_COUNT }, (_, i) => `butterfly_${String(i + 1).padStart(2, '0')}`);
 const NO_ARTWORK = 'none';
-// The lengths with an emblem: only these reach the collective artwork.
+// The lengths whose emblem can become an NFT. Any completed series, Singles and Twins too, can be submitted
+// to the collective artwork.
 const EMBLEM_LENGTHS = OPTIONS.filter((o) => o.nftEligible).map((o) => o.length);
 
 
@@ -109,7 +111,9 @@ const toPublicListing = (l) =>
 // The membership a series was made under, as its reference code.
 // CI: made as a Creative Investor (the membership first called Universal, reserved as UN).
 const REF_CODES = { explorer: 'EX', creator: 'CR', collector: 'CO' };
-const refCodeFor = (user) => (isCreativeInvestor(user) ? 'CI' : REF_CODES[user.membershipType] ?? 'ME');
+// AP: made during the apprenticeship.
+const refCodeFor = (user) =>
+  user.status === 'probation' ? 'AP' : isCreativeInvestor(user) ? 'CI' : REF_CODES[user.membershipType] ?? 'ME';
 
 /** "CR3-00042": membership code, level (P for a practice single or twin), running number. */
 function referenceOf(series) {
@@ -266,19 +270,7 @@ async function start(signedIn, { length }, now = new Date()) {
   }
 
   try {
-    const series = await db.series.create(user.id, {
-      length: option.length,
-      rows: option.rows,
-      cols: option.cols,
-      rarity: option.rarity,
-      artworkKey: ARTWORK_KEYS[crypto.randomInt(ARTWORK_KEYS.length)],
-      revealOrder: shuffledTiles(option.length),
-      startedAt: now,
-      refCode: refCodeFor(user),
-      // Set again as each reading is drawn: that reading's deadline.
-      deadlineAt: new Date(now.getTime() + windowMs()),
-    });
-    return toPublicSeries(series);
+    return toPublicSeries(await create(user, option, now));
   } catch (err) {
     // A second request started one first.
     if (err instanceof DuplicateError) {
@@ -288,11 +280,72 @@ async function start(signedIn, { length }, now = new Date()) {
   }
 }
 
+/** Saves a new active series of `option`'s length. Throws DuplicateError when the user already has one. */
+const create = (user, option, now) =>
+  db.series.create(user.id, {
+    length: option.length,
+    rows: option.rows,
+    cols: option.cols,
+    rarity: option.rarity,
+    artworkKey: ARTWORK_KEYS[crypto.randomInt(ARTWORK_KEYS.length)],
+    revealOrder: shuffledTiles(option.length),
+    startedAt: now,
+    refCode: refCodeFor(user),
+    // Set again as each reading is drawn: that reading's deadline.
+    deadlineAt: new Date(now.getTime() + windowMs()),
+  });
+
+// The series the apprenticeship is made of, in order.
+const APPRENTICE_LENGTHS = { single: 1, twin: 2 };
+
+/**
+ * The apprenticeship (probation): APPRENTICE_SINGLES Single series completed, then APPRENTICE_TWINS Twin
+ * series, in that order; no minimum number of days. Each clue an apprentice draws goes into their open
+ * Single or Twin, or starts the next one (see seriesForNewDraw). A reading that fails, or runs out of time,
+ * fails its series, so a Twin counts only once both its readings pass, one after the other; a contest that
+ * passes the reading restores it. Resolves to { stage: 'single' | 'twin' | 'complete', singlesDone,
+ * singlesRequired, twinsDone, twinsRequired, current, complete }, where current is the Single or Twin in
+ * progress ({ id, length, label, readingsDone }) or null.
+ */
+async function apprenticeship(user, now = new Date()) {
+  const isMember = user.status === 'member';
+  const [done, active] = await Promise.all([
+    db.series.countCompletedByLength(user.id),
+    isMember ? null : findActive(user.id, now),
+  ]);
+  const singlesRequired = env.APPRENTICE_SINGLES;
+  const twinsRequired = env.APPRENTICE_TWINS;
+  const singlesDone = Math.min(done[1] ?? 0, singlesRequired);
+  const twinsDone = Math.min(done[2] ?? 0, twinsRequired);
+  let stage = 'complete';
+  if (!isMember && singlesDone < singlesRequired) stage = 'single';
+  else if (!isMember && twinsDone < twinsRequired) stage = 'twin';
+  const current =
+    active && Object.values(APPRENTICE_LENGTHS).includes(active.length)
+      ? { id: active.id, length: active.length, label: optionFor(active.length).label, readingsDone: active.revealedTiles.length }
+      : null;
+  return { stage, singlesDone, singlesRequired, twinsDone, twinsRequired, current, complete: stage === 'complete' };
+}
+
 /**
  * Called as a clue is drawn: the active series the new reading belongs to (abandoning a late one first),
- * or null. Call recordDraw once the draw is saved.
+ * or null. An apprentice without one starts the Single or Twin their apprenticeship is at. Call recordDraw
+ * once the draw is saved.
  */
-const seriesForNewDraw = (userId, now) => findActive(userId, now);
+async function seriesForNewDraw(user, now) {
+  const active = await findActive(user.id, now);
+  if (active || user.status !== 'probation') return active;
+  const length = APPRENTICE_LENGTHS[(await apprenticeship(user, now)).stage];
+  // A finished apprenticeship: readings until they join stand alone.
+  if (!length) return null;
+  try {
+    return await create(user, optionFor(length), now);
+  } catch (err) {
+    // A second request started it first.
+    if (err instanceof DuplicateError) return findActive(user.id, now);
+    throw err;
+  }
+}
 
 /** The draw was saved in the series: it must be completed within the window. */
 async function recordDraw(seriesId, { at }) {
@@ -302,15 +355,16 @@ async function recordDraw(seriesId, { at }) {
 
 /**
  * Called once a reading is judged. A pass in an active series reveals its next tile. A fail that used the
- * reading's last attempt (`outOfAttempts`) fails a member's active series. Resolves to { series, tileIndex }
- * for the app (series null when the reading wasn't in one; tileIndex null when nothing was revealed).
+ * reading's last attempt (`outOfAttempts`) fails the active series, a member's or an apprentice's. Resolves
+ * to { series, tileIndex } for the app (series null when the reading wasn't in one; tileIndex null when
+ * nothing was revealed).
  */
-async function onJudged(userId, draw, { outOfAttempts = false, member = false } = {}, now = new Date()) {
+async function onJudged(userId, draw, { outOfAttempts = false } = {}, now = new Date()) {
   if (!draw.seriesId) return { series: null, tileIndex: null };
   if (draw.interpretation?.verdict === 'pass') {
     const revealed = await db.series.revealNext(draw.seriesId, draw.id, now);
     if (revealed) return { series: await withBadgesOne(revealed.series), tileIndex: revealed.tileIndex };
-  } else if (outOfAttempts && member) {
+  } else if (outOfAttempts) {
     const failed = await db.series.fail(draw.seriesId, now);
     if (failed) return { series: await withBadgesOne(failed), tileIndex: null };
   }
@@ -356,9 +410,7 @@ async function publish(user, id, now = new Date()) {
   if (series.status !== 'completed') {
     throw ApiError.conflict('SERIES_NOT_COMPLETED', 'Complete the series before publishing it.');
   }
-  if (!optionFor(series.length)?.nftEligible) {
-    throw ApiError.forbidden('NOT_PUBLISHABLE', 'Only Triple, Hexa, Dozen and Double Dozen series join the collective artwork.');
-  }
+  // Any completed series may join it, Singles and Twins too (they still never become NFTs).
   if (series.publishedAt) throw ApiError.conflict('ALREADY_PUBLISHED', 'This series is already published.');
   const result = await db.series.publish(user.id, id, now);
   if (!result) throw ApiError.conflict('ALREADY_PUBLISHED', 'This series is already published.');
@@ -477,6 +529,7 @@ module.exports = {
   getActive,
   list,
   start,
+  apprenticeship,
   seriesForNewDraw,
   recordDraw,
   onJudged,

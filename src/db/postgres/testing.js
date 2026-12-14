@@ -76,7 +76,7 @@ module.exports = {
     await db().update(users).set({ creatorConfirmedAt: new Date() }).where(eq(users.id, userId));
   },
 
-  /** Moves the user's sign-up back by `days`, as if they had joined earlier (the apprenticeship's days). */
+  /** Moves the user's sign-up back by `days`, as if they had joined earlier. */
   async backdateUser(userId, days) {
     assertTest();
     await db()
@@ -103,6 +103,58 @@ module.exports = {
           judgedAt: now,
         })),
       );
+  },
+
+  /**
+   * Gives the user `n` completed series of `length` (1 a Single, 2 a Twin), each reading passed, without
+   * drawing or judging (e.g. to finish the apprenticeship).
+   */
+  async addCompletedSeries(userId, length, n = 1) {
+    assertTest();
+    const now = new Date();
+    for (let i = 0; i < n; i += 1) {
+      const [series] = await db()
+        .insert(nftSeries)
+        .values({
+          userId,
+          creatorId: userId,
+          length,
+          rows: 1,
+          cols: length,
+          rarity: 'common',
+          status: 'completed',
+          artworkKey: 'butterfly_01',
+          revealOrder: Array.from({ length }, (_, t) => t),
+          revealedTiles: Array.from({ length }, (_, t) => t),
+          startedAt: now,
+          deadlineAt: now,
+          completedAt: now,
+          refCode: 'AP',
+        })
+        .returning();
+      await db()
+        .insert(clueDraws)
+        .values(
+          Array.from({ length }, (_, t) => ({
+            userId,
+            clue: 'ABCDEF',
+            generatedAt: now,
+            nextAvailableAt: now,
+            interpretation: 'AB-CDEF',
+            interpretationSource: 'text',
+            verdict: 'pass',
+            judgedAt: now,
+            seriesId: series.id,
+            tileIndex: t,
+          })),
+        );
+    }
+  },
+
+  /** Completes the user's apprenticeship: its Singles, then its Twins. */
+  async completeApprenticeship(userId) {
+    await this.addCompletedSeries(userId, 1, env.APPRENTICE_SINGLES);
+    await this.addCompletedSeries(userId, 2, env.APPRENTICE_TWINS);
   },
 
   /** Moves all the user's clue draws back in time by `ms`, as if they had been drawn earlier. */

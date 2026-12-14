@@ -26,6 +26,7 @@ const drawColumns = {
   failedAt: D.failedAt,
   contestAttempts: D.contestAttempts,
   contestedAt: D.contestedAt,
+  adviceAt: D.adviceAt,
 };
 
 // The user's and the AI's eeriness/satisfaction ratings; null when neither has rated yet.
@@ -68,6 +69,8 @@ const toDraw = (row) =>
     prompt: row.prompt?.options ?? null,
     // When the last contest was judged (null if never).
     contestedAt: row.contestedAt ?? null,
+    // When the advice on its latest failed judgement was paid for (null if never).
+    adviceAt: row.adviceAt ?? null,
   };
 
 const clueDraws = {
@@ -173,7 +176,7 @@ const clueDraws = {
   },
 
   /**
-   * Readings entering their last hour: each user's latest draw, not passed, with attempts left, drawn in
+   * Readings entering their last minutes (READING_WARNING_MINUTES): each user's latest draw, not passed, with attempts left, drawn in
    * (from, to], not warned yet, for users with series deadline emails on.
    */
   async lastHourCandidates(from, to, maxAttempts, limit) {
@@ -221,6 +224,16 @@ const clueDraws = {
     return row.n;
   },
 
+  /** When the user drew their clues since `from`, newest first. */
+  async drawTimesSince(userId, from) {
+    const rows = await db()
+      .select({ at: D.generatedAt })
+      .from(D)
+      .where(and(eq(D.userId, userId), gt(D.generatedAt, from)))
+      .orderBy(desc(D.generatedAt));
+    return rows.map((r) => r.at);
+  },
+
   /** One of the user's readings, or null. */
   async findOwn(userId, id) {
     const [row] = await db().select().from(D).where(and(eq(D.id, id), eq(D.userId, userId)));
@@ -255,6 +268,26 @@ const clueDraws = {
   },
 
   /**
+   * Records that the user paid for the advice on their failed reading's latest judgement. Only while it is
+   * still a fail whose advice is not paid for yet (so two taps can't both pay). Returns the reading, or null.
+   */
+  async saveAdvice(userId, id, at) {
+    const [row] = await db()
+      .update(D)
+      .set({ adviceAt: at })
+      .where(
+        and(
+          eq(D.id, id),
+          eq(D.userId, userId),
+          eq(D.verdict, 'fail'),
+          or(isNull(D.adviceAt), lt(D.adviceAt, D.judgedAt)),
+        ),
+      )
+      .returning();
+    return row ? toDraw({ ...row, nextAvailableAt: undefined }) : null;
+  },
+
+  /**
    * Saves the user's own rating of one of their readings; an eeriness left out keeps the one saved before.
    * Null when it is not theirs.
    */
@@ -283,7 +316,7 @@ const clueDraws = {
     return row.n;
   },
 
-  /** How many of the user's interpretations the judge passed: their days of probation. */
+  /** How many of the user's interpretations the judge passed. */
   async countPassed(userId) {
     const [row] = await db()
       .select({ n: count() })

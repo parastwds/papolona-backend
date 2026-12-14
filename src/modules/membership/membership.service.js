@@ -13,8 +13,8 @@ const push = require('../push/push.service');
 
 /**
  * Membership, in three steps:
- * - Apprentice ('probation'): at least PROBATION_DAYS from sign-up, and at least PROBATION_READINGS passed
- *   readings in a multiple of PROBATION_STEP (see users.getProbation).
+ * - Apprentice ('probation'): APPRENTICE_SINGLES Single series completed, then APPRENTICE_TWINS Twin series
+ *   (see series.apprenticeship).
  * - Member: once the apprenticeship is complete the user joins the collective and chooses a membership
  *   (MEMBERSHIP_TYPES: Explorer, Creator or Collector), which unlocks series. Explorer and Collector start
  *   at once. Creator starts provisional: they read like an Explorer until their first Level 1 conversion
@@ -362,7 +362,7 @@ async function join(user, typeId) {
   if (!probation.complete) {
     throw ApiError.forbidden(
       'PROBATION_INCOMPLETE',
-      `Membership opens after the apprenticeship: ${probation.daysRequired} days and ${probation.readingsRequired} or more passed readings in a multiple of ${probation.readingsStep}. So far: day ${probation.daysDone}, ${probation.readingsDone} readings passed.`,
+      `Membership opens after the apprenticeship: ${probation.singlesRequired} Singles, then ${probation.twinsRequired} Twins, every reading passed. So far: ${probation.singlesDone} Singles and ${probation.twinsDone} Twins.`,
     );
   }
   // Short of pennies for a paid membership: refused before anything changes.

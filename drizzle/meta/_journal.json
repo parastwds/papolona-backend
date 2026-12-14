@@ -225,6 +225,13 @@
       "when": 1796110362485,
       "tag": "0031_adoption",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797234827880,
+      "tag": "0032_reading_advice",
+      "breakpoints": true
     }
   ]
 }

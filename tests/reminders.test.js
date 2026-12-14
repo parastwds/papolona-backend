@@ -180,7 +180,7 @@ describe('daily reading reminder', () => {
   });
 });
 
-describe('last hour of a reading', () => {
+describe('last minutes of a reading', () => {
   const { qrng } = require('../src/modules/clue/clue.service');
   const realFetch = qrng.fetchHexStrings;
   beforeEach(() => {
@@ -193,23 +193,27 @@ describe('last hour of a reading', () => {
   });
   const draw = (token) => api().post('/api/v1/clue-string').set(bearer(token)).send({ question: 'Q?' });
 
-  test('emails once as the last hour starts, only for the latest reading still open, and not with deadline emails off', async () => {
+  test('emails once 15 minutes before the 2 hours are up, only for the latest reading still open, and not with deadline emails off', async () => {
     const { token, userId, email } = await signedIn();
     await draw(token);
     await dispatchDue();
-    expect(outbox).toHaveLength(0); // 12 hours left
+    expect(outbox).toHaveLength(0); // the whole 2 hours left
 
-    await db.testing.backdateDraws(userId, 11.5 * HOUR);
+    await db.testing.backdateDraws(userId, 1.7 * HOUR); // 18 minutes left
+    await dispatchDue();
+    expect(outbox).toHaveLength(0);
+
+    await db.testing.backdateDraws(userId, 0.1 * HOUR); // 12 minutes left
     await dispatchDue();
     expect(outbox).toHaveLength(1);
-    expect(outbox[0]).toMatchObject({ to: email, subject: 'Less than an hour left for your reading HELLOW' });
+    expect(outbox[0]).toMatchObject({ to: email, subject: '15 minutes left for your reading HELLOW' });
     await dispatchDue();
     expect(outbox).toHaveLength(1);
 
     // Time is up: no email for a reading that has already failed.
     const late = await signedIn();
     await draw(late.token);
-    await db.testing.backdateDraws(late.userId, 12.5 * HOUR);
+    await db.testing.backdateDraws(late.userId, 2.5 * HOUR);
     await dispatchDue();
     expect(outbox).toHaveLength(0); // signedIn() empties the outbox
 
@@ -219,7 +223,7 @@ describe('last hour of a reading', () => {
       .set(bearer(off.token))
       .send({ notifications: { sequenceDeadline: false } });
     await draw(off.token);
-    await db.testing.backdateDraws(off.userId, 11.5 * HOUR);
+    await db.testing.backdateDraws(off.userId, 1.9 * HOUR);
     await dispatchDue();
     expect(outbox).toHaveLength(0);
   });

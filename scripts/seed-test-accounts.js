@@ -10,9 +10,9 @@
  *
  *   npm run seed:test-accounts      (or: node scripts/seed-test-accounts.js)
  *
- * Re-running deletes and recreates both accounts, so they start over each time. The ready account
- * gets PROBATION_READINGS passed readings (a multiple of PROBATION_STEP), one a day ending two days ago,
- * and a sign-up date at least PROBATION_DAYS back, so its apprenticeship is complete.
+ * Re-running deletes and recreates both accounts, so they start over each time. The ready account gets
+ * its apprenticeship's Singles and Twins, every reading passed, one a day ending two days ago, so its
+ * apprenticeship is complete.
  * No email is sent (the mail provider is switched off for this script). Refuses to run in production.
  */
 
@@ -24,6 +24,7 @@ const request = require('supertest');
 const env = require('../src/config/env');
 const db = require('../src/db');
 const { createApp } = require('../src/app');
+const { completeApprenticeship } = require('./lib/apprenticeship');
 
 const ACCOUNTS = {
   // Sign-up needs a mobile number; these are made-up Indian numbers.
@@ -31,10 +32,6 @@ const ACCOUNTS = {
   ready: { name: 'Rey Ready', email: 'ready@papolona.test', password: 'Ready12345', phone: '+919000000002' },
 };
 
-const DAY = 24 * 60 * 60 * 1000;
-const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const clue = () => Array.from({ length: 6 }, () => LETTERS[Math.floor(Math.random() * 26)]).join('');
-const between = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
 
 const ANSWERS = [
   { questionKey: 'role', optionKey: 'artist' },
@@ -63,42 +60,6 @@ async function createAccount(app, { name, email, password, phone }) {
   return res.body.data.user.id;
 }
 
-/**
- * Passed readings, one a day, the newest two days ago: the minimum, rounded up to a multiple of the step.
- * The sign-up moves back before the first of them, and at least the apprenticeship's days.
- */
-async function completeProbation(userId) {
-  const now = Date.now();
-  const readings = Math.ceil(env.PROBATION_READINGS / env.PROBATION_STEP) * env.PROBATION_STEP;
-  await db.users.setCreatedAt(userId, new Date(now - Math.max(readings + 2, env.PROBATION_DAYS) * DAY));
-  for (let i = readings + 1; i >= 2; i -= 1) {
-    const at = new Date(now - i * DAY);
-    const draw = await db.clueDraws.create({
-      userId,
-      clue: clue(),
-      question: 'What guidance do I need for today?',
-      generatedAt: at,
-      nextAvailableAt: new Date(at.getTime() + DAY),
-    });
-    const eeriness = between(5, 9);
-    const satisfaction = between(5, 10);
-    await db.clueDraws.saveJudgement(userId, draw.id, {
-      text: `${draw.clue.slice(0, 3)}-${draw.clue.slice(3)}: a beginning, then a return. Together: start again, gently.`,
-      source: 'text',
-      verdict: 'pass',
-      parts: [
-        { part: draw.clue.slice(0, 3), meaning: 'a beginning' },
-        { part: draw.clue.slice(3), meaning: 'a return' },
-      ],
-      feedback: 'You split the clue into clear parts and joined them into one message about your question.',
-      eeriness,
-      satisfaction,
-      model: 'test-account-seed',
-      judgedAt: new Date(at.getTime() + 20 * 60 * 1000),
-    });
-  }
-}
-
 async function main() {
   if (env.NODE_ENV === 'production') throw new Error('Refusing to create test accounts in production.');
   await db.connect(env.DATABASE_URL);
@@ -106,7 +67,7 @@ async function main() {
 
   await createAccount(app, ACCOUNTS.fresh);
   const readyId = await createAccount(app, ACCOUNTS.ready);
-  await completeProbation(readyId);
+  await completeApprenticeship(readyId, { model: 'test-account-seed' });
 
   const ready = await db.users.findById(readyId);
   const passed = await db.clueDraws.countPassed(readyId);
