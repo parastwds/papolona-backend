@@ -1,4 +1,4 @@
-const { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, lte, max, or } = require('drizzle-orm');
+const { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, max, ne, or } = require('drizzle-orm');
 const { alias } = require('drizzle-orm/pg-core');
 const { db } = require('./connection');
 const { nftBids: Bid, nftListings: L, nftSeries: S, payments: P, stoneOrders: O, users: U } = require('./schema');
@@ -145,6 +145,26 @@ const market = {
       if (top) await creditIn(tx, top.bidderId, top.amountCents, 'bid_refund', listingId, now);
       return { bid };
     });
+  },
+
+  /**
+   * NFTs in their Collectors' Dutch auction at `now` (not `exceptSellerId`'s), oldest first: what a Collector
+   * who missed their month is allocated from.
+   */
+  async collectorAuction(now = new Date(), exceptSellerId = null) {
+    const rows = await db()
+      .select()
+      .from(L)
+      .where(
+        and(
+          eq(L.status, 'active'),
+          isNotNull(L.startPriceCents),
+          gt(L.collectorsUntil, now),
+          exceptSellerId ? ne(L.sellerId, exceptSellerId) : undefined,
+        ),
+      )
+      .orderBy(asc(L.createdAt), asc(L.id));
+    return rows.map(toListing);
   },
 
   /** Auctions that ended by `now` with at least one bid, still to be settled: [{ id, winnerId }]. */

@@ -9,10 +9,11 @@ const { isCreativeInvestor } = require('../membership/creativeInvestor');
  *   Creator (before their first Level 1 conversion) has no terms yet; their first period starts when they
  *   become full.
  * - Collector: buy a member's NFT at least once every COLLECTOR_PERIOD_DAYS (a month), and keep at least
- *   COLLECTOR_MIN_WALLET_CENTS pennies (no spend may take them below it, see pennies.spendIn; below it they
- *   can't buy, so they top up). Missing the NFT forfeits the membership; they keep their pennies.
- * A member who misses their terms forfeits the membership and returns to Explorer, and can choose Creator or Collector again at any
- * time (which starts a new period). Explorers have no terms. All amounts are demo values for now.
+ *   COLLECTOR_MIN_WALLET_CENTS pennies (no spend may take them below it, see pennies.spendIn). A Collector
+ *   who misses the month is allocated an NFT, or forfeits their pennies and the membership when they
+ *   cannot cover one: see collectorTerms.js. With nothing in the Collectors' auction, the deadline waits.
+ * A Creator who misses their terms returns to Explorer, and can choose Creator again at any time (which
+ * starts a new period). Explorers have no terms. All amounts are demo values for now.
  */
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -62,11 +63,16 @@ async function standing(user, now = new Date()) {
   // A member's NFT bought keeps a Collector a month.
   const dueBy = latest(firstPeriodEnds, plusPeriod(lastPurchaseAt));
   const minWalletCents = env.COLLECTOR_MIN_WALLET_CENTS;
+  let met = new Date(dueBy) > now;
+  // Past the deadline with nothing in the Collectors' auction to allocate: it waits for a listing.
+  const awaitingListing = !met && (await db.market.collectorAuction(now, user.id)).length === 0;
+  if (awaitingListing) met = true;
   return {
     ...base,
     required: true,
-    met: new Date(dueBy) > now,
+    met,
     dueBy,
+    awaitingListing,
     lastPurchaseAt: lastPurchaseAt ?? null,
     walletCents,
     minWalletCents,
@@ -76,16 +82,23 @@ async function standing(user, now = new Date()) {
 }
 
 /**
- * Moves a Creator or Collector whose period ended without meeting its terms back to Explorer, with their
- * pennies as they are. Resolves to { user, demotedFrom }: the user as they now are, and the membership they
- * lost (null if none).
+ * Settles a Creator or Collector whose period ended without meeting its terms: a Creator returns to
+ * Explorer; a Collector is allocated an NFT, or forfeits their pennies and returns to Explorer (see
+ * collectorTerms.js). Resolves to { user, demotedFrom, allocated, forfeitedCents }: the user as they now
+ * are, the membership they lost (null if none), an NFT allocated and the pennies forfeited.
  */
 async function enforce(user, now = new Date()) {
   const current = await standing(user, now);
-  if (!current.required || current.met) return { user, demotedFrom: null };
+  if (!current.required || current.met) return { user, demotedFrom: null, allocated: null, forfeitedCents: 0 };
+  if (user.membershipType === 'collector') return require('./collectorTerms').settle(user, now);
   // False when another request demoted them first.
   const demoted = await db.users.demoteFrom(user.id, user.membershipType, now);
-  return { user: await db.users.findById(user.id), demotedFrom: demoted ? user.membershipType : null };
+  return {
+    user: await db.users.findById(user.id),
+    demotedFrom: demoted ? user.membershipType : null,
+    allocated: null,
+    forfeitedCents: 0,
+  };
 }
 
 module.exports = { standing, enforce };

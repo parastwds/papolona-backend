@@ -92,6 +92,10 @@ const users = pgTable(
     creatorConfirmedAt: at('creator_confirmed_at'),
     // When a Collector was last emailed that they can start creating too.
     collectorNudgedAt: at('collector_nudged_at'),
+    // The deadline (to buy a member's NFT) a Collector was last reminded of, so each is reminded once.
+    collectorReminderFor: at('collector_reminder_for'),
+    // When the user last lost Collector for failing its terms: rejoining then needs an NFT bought at once.
+    collectorLapsedAt: at('collector_lapsed_at'),
     // Creative Investor until then (see creativeInvestor.js); null if never. The end the user was last
     // reminded of, so each end is reminded once.
     creativeInvestorUntil: at('creative_investor_until'),
@@ -745,6 +749,8 @@ const PENNY_REASONS = [
   // Adopting a series (its conversion fee), and the maker's founder's royalty when it later sells.
   'adoption',
   'royalty',
+  // A Collector who could not keep their terms: their remaining pennies go to Papolona as a donation.
+  'collector_forfeit',
 ];
 const pennyTransactions = pgTable(
   'penny_transactions',

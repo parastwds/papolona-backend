@@ -125,6 +125,7 @@ module.exports = {
   async addCompletedSeries(userId, length, n = 1, { converted = false } = {}) {
     assertTest();
     const now = new Date();
+    const added = [];
     for (let i = 0; i < n; i += 1) {
       const [series] = await db()
         .insert(nftSeries)
@@ -162,7 +163,9 @@ module.exports = {
             tileIndex: t,
           })),
         );
+      added.push(series);
     }
+    return added;
   },
 
   /** Completes the user's practice: its Singles, then its Twins. */

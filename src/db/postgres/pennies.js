@@ -43,7 +43,8 @@ const collectorMinimum = (needed, balance) =>
  */
 async function spendIn(tx, userId, amount, reason, refId = null, now = new Date()) {
   if (!Number.isInteger(amount) || amount <= 0) throw new Error(`Invalid penny amount: ${amount}`);
-  if (env.COLLECTOR_MIN_WALLET_CENTS > 0) {
+  // A forfeit is taken from them by their terms, after they have stopped being a Collector.
+  if (env.COLLECTOR_MIN_WALLET_CENTS > 0 && reason !== 'collector_forfeit') {
     const [u] = await tx
       .select({ status: U.status, type: U.membershipType, ci: U.creativeInvestorUntil, balance: U.walletCents })
       .from(U)

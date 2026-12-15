@@ -239,6 +239,13 @@
       "when": 1797336568066,
       "tag": "0033_dutch_auction",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797337723172,
+      "tag": "0034_collector_allocation",
+      "breakpoints": true
     }
   ]
 }

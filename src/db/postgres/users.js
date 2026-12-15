@@ -23,6 +23,8 @@ const TOP_LEVEL = {
   dailyBonusAt: 'dailyBonusAt',
   creatorConfirmedAt: 'creatorConfirmedAt',
   collectorNudgedAt: 'collectorNudgedAt',
+  collectorReminderFor: 'collectorReminderFor',
+  collectorLapsedAt: 'collectorLapsedAt',
   creativeInvestorUntil: 'creativeInvestorUntil',
   creativeInvestorReminderFor: 'creativeInvestorReminderFor',
   failedLoginAttempts: 'failedLoginAttempts',
@@ -106,6 +108,8 @@ function toUser(row, identities, { secrets }) {
     walletCents: row.walletCents ?? 0,
     dailyBonusAt: row.dailyBonusAt ?? null,
     creatorConfirmedAt: row.creatorConfirmedAt ?? null,
+    collectorReminderFor: row.collectorReminderFor ?? null,
+    collectorLapsedAt: row.collectorLapsedAt ?? null,
     collectorNudgedAt: row.collectorNudgedAt ?? null,
     creativeInvestorUntil: row.creativeInvestorUntil ?? null,
     creativeInvestorReminderFor: row.creativeInvestorReminderFor ?? null,
@@ -264,6 +268,39 @@ module.exports = {
   /** Records the membership a member chose (or changed to); its first two-month period starts now. */
   async setMembershipType(id, membershipType, now = new Date()) {
     await db().update(U).set({ membershipType, membershipTypeSince: now, updatedAt: now }).where(eq(U.id, id));
+  },
+
+  /**
+   * Collectors (not Creative Investors) whose period has run out at `now`: a Collector since before
+   * `since` (now less the period) with no member NFT bought since then. Up to `limit` users.
+   */
+  async overdueCollectors(since, now = new Date(), limit = 100) {
+    const rows = await db()
+      .select({ id: U.id })
+      .from(U)
+      .where(
+        and(
+          eq(U.status, 'member'),
+          eq(U.membershipType, 'collector'),
+          isNull(U.deletedAt),
+          or(isNull(U.creativeInvestorUntil), lte(U.creativeInvestorUntil, now)),
+          lte(U.membershipTypeSince, since),
+          sql`not exists (select 1 from payments p where p.user_id = ${U.id} and p.purpose = 'nft_purchase' and p.status = 'succeeded' and p.created_at > ${since})`,
+        ),
+      )
+      .limit(limit);
+    return Promise.all(rows.map((r) => this.findById(r.id)));
+  },
+
+  /** Every Collector member (not deleted), with when they last bought a member NFT: [{ user, lastPurchaseAt }]. */
+  async collectorsWithLastPurchase() {
+    const rows = await db()
+      .select({ id: U.id, last: sql`(select max(p.created_at) from payments p where p.user_id = ${U.id} and p.purpose = 'nft_purchase' and p.status = 'succeeded')` })
+      .from(U)
+      .where(and(eq(U.status, 'member'), eq(U.membershipType, 'collector'), isNull(U.deletedAt)));
+    return Promise.all(
+      rows.map(async (r) => ({ user: await this.findById(r.id), lastPurchaseAt: r.last ? new Date(r.last) : null })),
+    );
   },
 
   /** Moves a member from membership `from` to Explorer. Resolves to false when they no longer had it. */

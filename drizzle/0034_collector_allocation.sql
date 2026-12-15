@@ -1,0 +1,4 @@
+ALTER TABLE "penny_transactions" DROP CONSTRAINT "penny_transactions_reason_check";--> statement-breakpoint
+ALTER TABLE "users" ADD COLUMN "collector_reminder_for" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "users" ADD COLUMN "collector_lapsed_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "penny_transactions" ADD CONSTRAINT "penny_transactions_reason_check" CHECK ("penny_transactions"."reason" in ('welcome', 'daily_bonus', 'pack', 'reading', 'clue_prompt', 'advice', 'message_request', 'conversion', 'membership', 'collector_fee', 'stone', 'donation', 'nft_purchase', 'bid_hold', 'bid_refund', 'nft_sale', 'refund', 'migration', 'offer_hold', 'offer_refund', 'art_edition', 'art_sale', 'adoption', 'royalty', 'collector_forfeit'));

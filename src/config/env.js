@@ -124,8 +124,11 @@ const schema = z.object({
   STANDING_PERIOD_DAYS: z.coerce.number().int().positive().default(60),
   // Collectors keep theirs by buying a member's NFT within each period of this many days, and by keeping at
   // least COLLECTOR_MIN_WALLET_CENTS pennies (no spend may take them below it; joining needs it). Missing
-  // the NFT forfeits the membership (back to Explorer, pennies kept).
+  // the month means an NFT bought for them at its starting price, or (when their pennies can't cover one)
+  // their pennies donated to Papolona and the membership lost (see membership/collectorTerms.js).
   COLLECTOR_PERIOD_DAYS: z.coerce.number().int().positive().default(30),
+  // A Collector is reminded this many days before their deadline (see membership/collectorTerms.js).
+  COLLECTOR_REMINDER_DAYS: z.coerce.number().positive().default(3),
   COLLECTOR_MIN_WALLET_CENTS: z.coerce.number().int().nonnegative().default(100000),
   // Creator: the deposit suggested at the start of each period, for the conversions to come.
   CREATOR_DEPOSIT_CENTS: z.coerce.number().int().positive().default(9000),

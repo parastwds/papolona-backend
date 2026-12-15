@@ -92,7 +92,8 @@ const stonePrice = () => packagePrice(PACKAGES[0]);
  * - Explorer: free; singles, twins and Level 1 series only; cannot convert or sell (no profit).
  * - Creator: every level; converts and sells NFTs; must convert at least once every two months.
  * - Collector: free, but needs COLLECTOR_MIN_WALLET_CENTS; buys NFTs, no readings (series.canRead); buys a
- *   member's NFT every month or forfeits the membership (back to Explorer, pennies kept).
+ *   member's NFT every month, or is allocated one; unable to cover it, forfeits the membership and their
+ *   pennies (collectorTerms.js).
  */
 const MEMBERSHIP_TYPES = [
   {
@@ -127,10 +128,10 @@ const MEMBERSHIP_TYPES = [
     // The terms (see standing.js), as the client worded them.
     benefits: [
       "Buy Papolona members' NFTs at auction, or adopt their series",
-      "Every month, buy a member's NFT",
+      "Every month, buy a member's NFT, or Papolona buys one for you at its auction starting price",
       `Keep a minimum balance of ${env.COLLECTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies`,
       'Collection management',
-      'Failure to comply forfeits the membership',
+      'Failure to comply forfeits the membership, and your pennies go to Papolona as a donation',
     ],
     priceCents: () => env.MEMBERSHIP_COLLECTOR_CENTS,
   },
@@ -297,7 +298,7 @@ async function contactCreativeInvestor(user, { organisation, role = '', message 
  * their membership asks of them (a Creator or Collector who missed them returns to Explorer here).
  */
 async function getStatus(signedIn, now = new Date()) {
-  const { user, demotedFrom } = await standing.enforce(signedIn, now);
+  const { user, demotedFrom, allocated, forfeitedCents } = await standing.enforce(signedIn, now);
   const [probation, active, stoneOrder, retreat, terms] = await Promise.all([
     users.getProbation(user),
     activeStatus(user, now),
@@ -338,6 +339,11 @@ async function getStatus(signedIn, now = new Date()) {
     standing: terms,
     // Set once, when this call moved the member back to Explorer: the membership they lost.
     demotedFrom,
+    // Just now, as the Collector terms say: an NFT bought for them, or their pennies forfeited.
+    allocated: allocated ?? null,
+    forfeitedCents: forfeitedCents ?? 0,
+    // Lost Collector before: rejoining needs one NFT bought at once at its auction starting price.
+    collectorLapsed: Boolean(user.collectorLapsedAt),
     wallet: { balanceCents: user.walletCents ?? 0, currency: PENNIES },
     suggestedType: suggestedType(user),
     probation,
@@ -393,6 +399,37 @@ async function join(user, typeId) {
   return { membership: await getStatus(updated), payment: payment && toPayment(payment) };
 }
 
+/**
+ * A member who lost Collector for its terms rejoins by buying one NFT at once: the oldest in the Collectors'
+ * auction they can pay at its starting price while keeping the minimum. Resolves to { listingId, seriesId,
+ * priceCents }, or null when they never lost it. Refused with NO_COLLECTOR_AUCTION (nothing to buy) or
+ * NOT_ENOUGH_PENNIES (with what they need).
+ */
+async function buyToRejoin(user, now = new Date()) {
+  if (!user.collectorLapsedAt || isCreativeInvestor(user, now)) return null;
+  const collectorTerms = require('./collectorTerms');
+  const listings = await db.market.collectorAuction(now, user.id);
+  if (listings.length === 0) {
+    throw ApiError.conflict(
+      'NO_COLLECTOR_AUCTION',
+      'Rejoining Collector means buying one NFT at once, and none is in the Collectors’ auction right now. Try again when one is.',
+    );
+  }
+  const pick = collectorTerms.affordable(listings, user.walletCents ?? 0);
+  if (!pick) {
+    const needed = collectorTerms.neededFor(listings);
+    throw new ApiError(
+      402,
+      'NOT_ENOUGH_PENNIES',
+      `Rejoining Collector needs ${needed.toLocaleString('en-US')} pennies: one NFT at its starting price, and the minimum kept.`,
+      { needed, balance: user.walletCents ?? 0 },
+    );
+  }
+  const bought = await collectorTerms.buyAtStart(user.id, pick, now);
+  if (!bought) throw ApiError.conflict('LISTING_CLOSED', 'That NFT was just sold. Please try again.');
+  return { listingId: pick.id, seriesId: pick.seriesId, priceCents: pick.startPriceCents };
+}
+
 /** Collector needs its minimum balance from the start (Creative Investors have no terms). */
 function assertCollectorMinimum(user, type) {
   if (type.id !== 'collector' || isCreativeInvestor(user)) return;
@@ -423,10 +460,13 @@ async function chooseType(user, typeId) {
     throw ApiError.conflict('SAME_MEMBERSHIP', `This is already your membership.`);
   }
   assertCollectorMinimum(user, type);
+  // Back to Collector after losing it: one NFT bought at once, at its auction starting price.
+  const rejoined = type.id === 'collector' ? await buyToRejoin(user) : null;
   const payment = await chargeMembership(user, type);
   await db.users.setMembershipType(user.id, type.id);
+  if (rejoined) await db.users.update(user.id, { collectorLapsedAt: null });
   const updated = await db.users.findById(user.id);
-  return { membership: await getStatus(updated), payment: payment && toPayment(payment) };
+  return { membership: await getStatus(updated), payment: payment && toPayment(payment), rejoined };
 }
 
 /**

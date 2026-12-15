@@ -187,32 +187,128 @@ describe('standing: Creators and Collectors keep their membership by meeting its
     expect(new Date(res.standing.dueBy).getTime()).toBeLessThan(Date.now() + (env.COLLECTOR_PERIOD_DAYS + 1) * DAY);
   });
 
-  test('a Collector who did nothing in the period returns to Explorer', async () => {
+  test('past the month with nothing in the Collectors’ auction, a Collector stays: the deadline waits', async () => {
     const { token, userId } = await memberAs('collector');
     await periodOver(userId);
     const res = (await status(token)).body.data;
-    expect(res).toMatchObject({ membershipType: 'explorer', demotedFrom: 'collector', canProfit: false });
-    // Once: the next look just shows an Explorer.
-    expect((await status(token)).body.data.demotedFrom).toBeNull();
+    expect(res).toMatchObject({ membershipType: 'collector', standing: { met: true, awaitingListing: true } });
+    // The old Collector fee is gone.
+    expect((await api().post('/api/v1/membership/collector-fee').set(bearer(token)).send({})).status).toBe(404);
   });
 
-  test('a member NFT bought in the last month keeps a Collector; a month later they return to Explorer, pennies kept', async () => {
+  test('a member NFT bought in the last month keeps a Collector until a month after it', async () => {
     const { token, userId } = await memberAs('collector');
-    await givePennies(userId, 5000);
     await recordPurchase(userId);
     await db.testing.backdatePayments(userId, 'nft_purchase', new Date(Date.now() - 10 * DAY));
     await periodOver(userId);
-    let res = (await status(token)).body.data;
-    expect(res).toMatchObject({ membershipType: 'collector', standing: { met: true } });
+    const res = (await status(token)).body.data;
+    expect(res).toMatchObject({ membershipType: 'collector', standing: { met: true, awaitingListing: false } });
     expect(new Date(res.standing.dueBy).getTime()).toBeLessThan(Date.now() + (env.COLLECTOR_PERIOD_DAYS - 9) * DAY);
+  });
 
-    await db.testing.backdatePayments(userId, 'nft_purchase', new Date(Date.now() - (env.COLLECTOR_PERIOD_DAYS + 1) * DAY));
-    const before = (await status(token)).body.data;
-    expect(before).toMatchObject({ membershipType: 'explorer', demotedFrom: 'collector' });
-    expect(before.wallet.balanceCents).toBe(res.wallet.balanceCents);
+  describe('a Collector who misses the month', () => {
+    const MIN = 100000;
+    const { outbox } = require('../src/utils/mailer');
+    beforeEach(() => {
+      env.COLLECTOR_MIN_WALLET_CENTS = MIN;
+    });
+    afterEach(() => {
+      env.COLLECTOR_MIN_WALLET_CENTS = 0;
+    });
 
-    // The old Collector fee is gone.
-    expect((await api().post('/api/v1/membership/collector-fee').set(bearer(token)).send({})).status).toBe(404);
+    // A Collector holding `pennies` (a new user's 1,000 included).
+    async function collectorWith(pennies) {
+      const member = await signedIn({ graduated: true });
+      await givePennies(member.userId, Math.max(MIN, pennies) - 1000);
+      expect((await join(member.token, { type: 'collector' })).status).toBe(201);
+      const balance = (await db.users.findById(member.userId)).walletCents;
+      if (balance > pennies) await db.pennies.spend(member.userId, balance - pennies, 'message_request').catch(() => {});
+      return member;
+    }
+    // Another member's Level 1 NFT in the Collectors' Dutch auction, starting at `startCents`.
+    async function auctioned(startCents, minutesAgo = 0) {
+      const { user } = await registerUser({ name: 'Sam Seller' });
+      const [nft] = await db.testing.addCompletedSeries(user.id, 3, 1, { converted: true });
+      const listedAt = new Date(Date.now() - minutesAgo * 60 * 1000);
+      const listing = await db.market.create(
+        {
+          seriesId: nft.id,
+          sellerId: user.id,
+          priceCents: 18000,
+          startPriceCents: startCents,
+          currency: 'PNY',
+          collectorsUntil: new Date(listedAt.getTime() + 7 * DAY),
+        },
+        listedAt,
+      );
+      return { listing, seriesId: nft.id, sellerId: user.id };
+    }
+
+    test('is allocated the oldest NFT they can cover, at its starting price', async () => {
+      const dear = await auctioned(80000, 60);
+      const cheap = await auctioned(36000, 30);
+      const c = await collectorWith(MIN + 50000);
+      await periodOver(c.userId);
+
+      const res = (await status(c.token)).body.data;
+      // The older one would take them below the minimum: the next one is bought for them.
+      expect(res).toMatchObject({
+        membershipType: 'collector',
+        allocated: { listingId: cheap.listing.id, seriesId: cheap.seriesId, priceCents: 36000 },
+        standing: { met: true },
+      });
+      expect(res.wallet.balanceCents).toBe(MIN + 50000 - 36000);
+      expect(new Date(res.standing.dueBy).getTime()).toBeGreaterThan(Date.now() + (env.COLLECTOR_PERIOD_DAYS - 1) * DAY);
+      // Now theirs.
+      expect(await db.series.findById(c.userId, cheap.seriesId)).toMatchObject({ id: cheap.seriesId });
+      expect((await db.market.findOffer(dear.listing.id)).status).toBe('active');
+      expect(outbox.some((m) => m.subject === 'Papolona bought you an NFT')).toBe(true);
+      // Once: the next look changes nothing.
+      expect((await status(c.token)).body.data.allocated).toBeNull();
+    });
+
+    test('unable to cover one, forfeits their pennies and returns to Explorer; rejoining needs one NFT bought at once', async () => {
+      await auctioned(36000);
+      const c = await collectorWith(MIN + 1000);
+      await periodOver(c.userId);
+
+      const res = (await status(c.token)).body.data;
+      expect(res).toMatchObject({
+        membershipType: 'explorer',
+        demotedFrom: 'collector',
+        forfeitedCents: MIN + 1000,
+        collectorLapsed: true,
+      });
+      expect(res.wallet.balanceCents).toBe(0);
+      expect(outbox.some((m) => m.subject === 'Your Collector membership has ended')).toBe(true);
+
+      // Back to Collector: the minimum, and one NFT at its starting price.
+      await givePennies(c.userId, MIN);
+      const short = await choose(c.token, 'collector');
+      expect(short.status).toBe(402);
+      expect(short.body.error.details).toMatchObject({ needed: MIN + 36000 });
+      await givePennies(c.userId, 36000);
+      const back = await choose(c.token, 'collector');
+      expect(back.status).toBe(200);
+      expect(back.body.data.rejoined).toMatchObject({ priceCents: 36000 });
+      expect(back.body.data.membership).toMatchObject({ membershipType: 'collector', collectorLapsed: false });
+      expect(back.body.data.membership.wallet.balanceCents).toBe(MIN);
+    });
+
+    test('the dispatcher reminds them before the deadline, once, and settles them after it', async () => {
+      const { dispatchDue } = require('../src/modules/reminders/reminders.service');
+      await auctioned(36000);
+      const c = await collectorWith(MIN + 1000);
+      await db.users.update(c.userId, { membershipTypeSince: new Date(Date.now() - (env.COLLECTOR_PERIOD_DAYS - 2) * DAY) });
+      expect((await dispatchDue()).collectorReminders.sent).toBe(1);
+      // Their pennies can't cover one while keeping the minimum: they are told to top up.
+      expect(outbox.some((m) => m.subject === 'Top up your pennies to keep Collector')).toBe(true);
+      expect((await dispatchDue()).collectorReminders.sent).toBe(0);
+
+      await periodOver(c.userId);
+      expect((await dispatchDue()).collectorTerms).toMatchObject({ forfeited: 1 });
+      expect((await db.users.findById(c.userId)).membershipType).toBe('explorer');
+    });
   });
 
   describe('the Collector minimum balance', () => {
