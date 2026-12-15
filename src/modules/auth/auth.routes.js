@@ -14,7 +14,8 @@ const registerSchema = z.object({
   email: s.email,
   password: s.password,
   phone: s.phone,
-  questionnaireSubmissionId: s.id,
+  // Optional: the questionnaire is now answered after the Singles and Twins (app builds from before send one).
+  questionnaireSubmissionId: s.id.optional(),
 });
 
 const googleSchema = z.object({

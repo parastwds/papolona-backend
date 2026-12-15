@@ -68,9 +68,11 @@ const schema = z.object({
   QRNG_API_KEY: z.string().optional(),
   // There is no limit on readings, but each clue must be interpreted before the next is drawn.
   // The apprenticeship (probation): APPRENTICE_SINGLES Single series completed (each reading passed by the
-  // judge), then APPRENTICE_TWINS Twin series, in that order. No minimum number of days.
+  // judge), then APPRENTICE_TWINS Twin series, ideally within APPRENTICE_DAYS of sign-up (a target: past it
+  // the app flags them, nothing resets). Then the questionnaire, after which they choose a membership.
   APPRENTICE_SINGLES: z.coerce.number().int().nonnegative().default(10),
   APPRENTICE_TWINS: z.coerce.number().int().nonnegative().default(10),
+  APPRENTICE_DAYS: z.coerce.number().int().positive().default(28),
 
   // Membership is free once probation is complete. Members pay only to publish a completed series to
   // the public collective artwork.

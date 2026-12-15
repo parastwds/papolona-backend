@@ -187,4 +187,26 @@ async function cohortForUser(user) {
   return c ? { key: c.key, name: c.name, description: c.description } : null;
 }
 
-module.exports = { getActivePublic, submit, score, normalizeAnswers, cohortForUser };
+/**
+ * The questionnaire answered after sign-up (apprentices answer it once their Singles and Twins are done):
+ * scored like the public one, linked to the user, and their cohort set. 409 QUESTIONNAIRE_DONE when they
+ * already have one. Resolves to what submit returns.
+ */
+async function submitForUser(user, input, meta) {
+  if (user.questionnaireSubmission) {
+    throw ApiError.conflict('QUESTIONNAIRE_DONE', 'You have already answered the questionnaire.');
+  }
+  const result = await submit(input, meta);
+  const submission = await db.submissions.findById(result.submissionId);
+  const now = new Date();
+  await db.submissions.linkToUser(submission.id, user.id, now);
+  await db.users.update(user.id, {
+    cohort: submission.cohort,
+    readinessTier: submission.readinessTier,
+    segmentTags: submission.tags,
+    questionnaireSubmission: submission.id,
+  });
+  return result;
+}
+
+module.exports = { getActivePublic, submit, submitForUser, score, normalizeAnswers, cohortForUser };

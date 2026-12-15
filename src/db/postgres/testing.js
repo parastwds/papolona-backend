@@ -106,10 +106,10 @@ module.exports = {
   },
 
   /**
-   * Gives the user `n` completed series of `length` (1 a Single, 2 a Twin), each reading passed, without
-   * drawing or judging (e.g. to finish the apprenticeship).
+   * Gives the user `n` completed series of `length` (1 a Single, 2 a Twin, 3 a Level 1), each reading
+   * passed, without drawing or judging (e.g. to finish the apprenticeship); `converted` makes them NFTs.
    */
-  async addCompletedSeries(userId, length, n = 1) {
+  async addCompletedSeries(userId, length, n = 1, { converted = false } = {}) {
     assertTest();
     const now = new Date();
     for (let i = 0; i < n; i += 1) {
@@ -129,6 +129,7 @@ module.exports = {
           startedAt: now,
           deadlineAt: now,
           completedAt: now,
+          convertedAt: converted ? now : null,
           refCode: 'AP',
         })
         .returning();
@@ -151,10 +152,15 @@ module.exports = {
     }
   },
 
-  /** Completes the user's apprenticeship: its Singles, then its Twins. */
-  async completeApprenticeship(userId) {
+  /** Completes the user's practice: its Singles, then its Twins. */
+  async completePractice(userId) {
     await this.addCompletedSeries(userId, 1, env.APPRENTICE_SINGLES);
     await this.addCompletedSeries(userId, 2, env.APPRENTICE_TWINS);
+  },
+
+  /** Completes the user's apprenticeship: its Singles and Twins (the questionnaire comes from sign-up in tests). */
+  async completeApprenticeship(userId) {
+    await this.completePractice(userId);
   },
 
   /** Moves all the user's clue draws back in time by `ms`, as if they had been drawn earlier. */

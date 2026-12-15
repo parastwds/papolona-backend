@@ -68,14 +68,23 @@ const series = {
     return toSeries(row ?? null);
   },
 
-  /** How many series of each length the user has completed: { [length]: n }. */
+  /** How many series of each length the user completed themself (none bought): { [length]: n }. */
   async countCompletedByLength(userId) {
     const rows = await db()
       .select({ length: S.length, n: count() })
       .from(S)
-      .where(and(eq(S.userId, userId), eq(S.status, 'completed')))
+      .where(and(eq(S.userId, userId), eq(S.creatorId, userId), eq(S.status, 'completed')))
       .groupBy(S.length);
     return Object.fromEntries(rows.map((r) => [r.length, Number(r.n)]));
+  },
+
+  /** How many of the series the user made have been converted into NFTs (by them, or since sold). */
+  async countConverted(userId) {
+    const [row] = await db()
+      .select({ n: count() })
+      .from(S)
+      .where(and(eq(S.creatorId, userId), isNotNull(S.convertedAt)));
+    return Number(row.n);
   },
 
   /** All the user's series, newest first, abandoned ones included (the service decides which to show). */

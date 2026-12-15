@@ -5,8 +5,8 @@
  *   node scripts/complete-apprenticeship.js <email>
  *
  * Adds the Singles, then the Twins, the apprenticeship still needs (APPRENTICE_SINGLES and
- * APPRENTICE_TWINS), every reading passed, one a day ending two days ago. Series it already completed
- * count. The status stays 'probation': joining is done in the app. Refuses to run in production.
+ * APPRENTICE_TWINS), every reading passed, one a day ending two days ago. Series it already completed count. An account without the questionnaire still has to answer it in
+ * the app. The status stays 'probation': joining is done in the app. Refuses to run in production.
  */
 
 const env = require('../src/config/env');
@@ -26,7 +26,7 @@ async function main() {
   const progress = await completeApprenticeship(user.id, { model: 'complete-apprenticeship-script' });
   console.log(
     `${user.name}: ${progress.singlesDone}/${progress.singlesRequired} Singles, ` +
-      `${progress.twinsDone}/${progress.twinsRequired} Twins, complete: ${progress.complete}.`,
+      `${progress.twinsDone}/${progress.twinsRequired} Twins, stage: ${progress.stage}.`,
   );
 }
 

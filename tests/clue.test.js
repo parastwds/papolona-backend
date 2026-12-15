@@ -2,7 +2,7 @@ const env = require('../src/config/env');
 const db = require('../src/db');
 const { extractLetters, qrng } = require('../src/modules/clue/clue.service');
 const judgeAi = require('../src/modules/clue/judge.ai');
-const { setupDB, resetData, teardownDB, api, registerUser, bearer } = require('./helpers');
+const { setupDB, resetData, teardownDB, api, registerUser, bearer, givePennies } = require('./helpers');
 
 beforeAll(() => setupDB('clue'));
 beforeEach(resetData);
@@ -277,12 +277,28 @@ describe('GET /users/me/probation', () => {
       singlesRequired: 10,
       twinsDone: 0,
       twinsRequired: 10,
+      practiceDays: 28,
+      practiceEndsAt: expect.any(String),
+      practiceLate: false,
+      questionnaireDone: true,
       current: null,
       complete: false,
     });
+    const days = (new Date(res.body.data.practiceEndsAt) - Date.now()) / (24 * 60 * 60 * 1000);
+    expect(days).toBeGreaterThan(27.9);
+    expect(days).toBeLessThanOrEqual(28);
   });
 
-  test('10 Singles, then 10 Twins, complete it: no days to wait, and loose readings do not count', async () => {
+  test('28 days is a target: past it the practice is flagged late, nothing resets', async () => {
+    const { tokens, user } = await registerUser();
+    await db.testing.addCompletedSeries(user.id, 1, 4);
+    await db.testing.backdateUser(user.id, 29);
+    expect((await probation(tokens.accessToken)).body.data).toMatchObject({ singlesDone: 4, practiceLate: true, stage: 'single' });
+    await db.testing.completePractice(user.id);
+    expect((await probation(tokens.accessToken)).body.data).toMatchObject({ practiceLate: false, stage: 'complete' });
+  });
+
+  test('10 Singles, then 10 Twins, then the questionnaire: loose readings do not count', async () => {
     const { tokens, user } = await registerUser();
     const now = async () => (await probation(tokens.accessToken)).body.data;
 
@@ -298,11 +314,12 @@ describe('GET /users/me/probation', () => {
     await db.testing.addCompletedSeries(user.id, 2, 9);
     expect(await now()).toMatchObject({ stage: 'twin', twinsDone: 9, complete: false });
     await db.testing.addCompletedSeries(user.id, 2, 1);
-    // Signed up moments ago, and complete: the status stays until they join.
+    // The questionnaire was answered at sign-up here. Signed up moments ago, and complete: the status stays
+    // until they join.
     expect(await now()).toMatchObject({ status: 'probation', stage: 'complete', singlesDone: 10, twinsDone: 10, complete: true });
   });
 
-  test('each clue goes into the next Single or Twin by itself: Singles first, then Twins, then readings stand alone', async () => {
+  test('each clue goes into the next Single or Twin by itself, in that order; then readings stand alone', async () => {
     const saved = { singles: env.APPRENTICE_SINGLES, twins: env.APPRENTICE_TWINS };
     env.APPRENTICE_SINGLES = 2;
     env.APPRENTICE_TWINS = 2;
@@ -343,6 +360,43 @@ describe('GET /users/me/probation', () => {
       env.APPRENTICE_SINGLES = saved.singles;
       env.APPRENTICE_TWINS = saved.twins;
     }
+  });
+
+  test('without a questionnaire at sign-up: it is answered once the Singles and Twins are done, before any more clues', async () => {
+    const { tokens, user } = await registerUser({ questionnaireSubmissionId: undefined });
+    expect((await probation(tokens.accessToken)).body.data).toMatchObject({ questionnaireDone: false, stage: 'single' });
+    await db.testing.completePractice(user.id);
+    expect((await probation(tokens.accessToken)).body.data).toMatchObject({ stage: 'questionnaire' });
+    const blocked = await generate(tokens.accessToken);
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error.code).toBe('QUESTIONNAIRE_FIRST');
+    expect(judgeCalls).toHaveLength(0);
+
+    const questions = (await api().get('/api/v1/onboarding/questionnaire')).body.data;
+    const body = {
+      version: questions.version,
+      answers: questions.questions.map((q) =>
+        q.multiple ? { questionKey: q.key, optionKeys: [q.options[0].key] } : { questionKey: q.key, optionKey: q.options[0].key },
+      ),
+    };
+    const answered = await api().post('/api/v1/onboarding/questionnaire/me').set(bearer(tokens.accessToken)).send(body);
+    expect(answered.status).toBe(201);
+    expect((await probation(tokens.accessToken)).body.data).toMatchObject({ questionnaireDone: true, stage: 'complete', complete: true });
+    expect((await generate(tokens.accessToken)).status).toBe(201);
+    const again = await api().post('/api/v1/onboarding/questionnaire/me').set(bearer(tokens.accessToken)).send(body);
+    expect(again.body.error.code).toBe('QUESTIONNAIRE_DONE');
+  });
+
+  test('joining sends the graduation certificate; a new Creator starts provisional', async () => {
+    const { tokens, user } = await registerUser();
+    await db.testing.completePractice(user.id);
+    const { outbox } = require('../src/utils/mailer');
+    const joined = await api().post('/api/v1/membership/join').set(bearer(tokens.accessToken)).send({ type: 'creator' });
+    expect(joined.status).toBe(201);
+    expect(joined.body.data.membership).toMatchObject({ isMember: true, membershipType: 'creator', creatorStage: 'provisional' });
+    const mail = outbox.find((m) => m.to === user.email && /graduation certificate/i.test(m.subject));
+    expect(mail.text).toContain('CERTIFICATE OF GRADUATION');
+    expect(mail.text).toContain('as a Creator');
   });
 
   test('a failed reading fails its Twin, which starts over; a contest that passes it restores the Twin', async () => {

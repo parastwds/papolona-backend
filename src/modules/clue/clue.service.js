@@ -430,6 +430,13 @@ async function generateClue(userId, { question }) {
   // Six clues in twelve hours: the seventh waits until the first is twelve hours old.
   const limit = await readingLimit(userId, now);
   if (limit.remaining <= 0) throw readingLimitReached(limit);
+  // An apprentice whose Singles and Twins are done answers the questionnaire before their Level 1.
+  if (reader?.status === 'probation' && (await series.apprenticeship(reader, now)).stage === 'questionnaire') {
+    throw ApiError.conflict(
+      'QUESTIONNAIRE_FIRST',
+      'Your Singles and Twins are done. Answer the questionnaire, then build your Level 1 series.',
+    );
+  }
   // Each reading costs a few pennies, given back when the clue can't be drawn.
   const { draw, active } = await pennies.chargeFor(userId, env.PENNY_READING_PRICE, 'reading', async () => {
     const clue = await drawLetters();

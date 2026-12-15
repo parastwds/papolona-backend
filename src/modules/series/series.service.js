@@ -295,17 +295,22 @@ const create = (user, option, now) =>
     deadlineAt: new Date(now.getTime() + windowMs()),
   });
 
-// The series the apprenticeship is made of, in order.
+// The series the apprenticeship is made of, in order: its Singles, then its Twins.
 const APPRENTICE_LENGTHS = { single: 1, twin: 2 };
+const DAY = 24 * HOUR;
 
 /**
- * The apprenticeship (probation): APPRENTICE_SINGLES Single series completed, then APPRENTICE_TWINS Twin
- * series, in that order; no minimum number of days. Each clue an apprentice draws goes into their open
- * Single or Twin, or starts the next one (see seriesForNewDraw). A reading that fails, or runs out of time,
- * fails its series, so a Twin counts only once both its readings pass, one after the other; a contest that
- * passes the reading restores it. Resolves to { stage: 'single' | 'twin' | 'complete', singlesDone,
- * singlesRequired, twinsDone, twinsRequired, current, complete }, where current is the Single or Twin in
- * progress ({ id, length, label, readingsDone }) or null.
+ * The apprenticeship (probation), in stages:
+ * - 'single', then 'twin': APPRENTICE_SINGLES Single series completed, then APPRENTICE_TWINS Twins, ideally
+ *   within APPRENTICE_DAYS of sign-up (a target: past it practiceLate is true, nothing resets).
+ * - 'questionnaire': the opening questionnaire, answered now rather than at sign-up (no clues until then).
+ * - 'complete': they choose a membership (the graduation email goes out as they join). A Creator then
+ *   starts provisional, and their first Level 1 converted into an NFT makes them a full Creator.
+ * Each clue an apprentice draws goes into their open Single or Twin, or starts the next (see
+ * seriesForNewDraw). A reading that fails, or runs out of time, fails its series, which then starts over; a
+ * contest that passes the reading restores it. Resolves to { stage, singlesDone, singlesRequired, twinsDone,
+ * twinsRequired, practiceDays, practiceEndsAt, practiceLate, questionnaireDone, current, complete }, where
+ * current is the Single or Twin in progress ({ id, length, label, readingsDone }) or null.
  */
 async function apprenticeship(user, now = new Date()) {
   const isMember = user.status === 'member';
@@ -317,14 +322,32 @@ async function apprenticeship(user, now = new Date()) {
   const twinsRequired = env.APPRENTICE_TWINS;
   const singlesDone = Math.min(done[1] ?? 0, singlesRequired);
   const twinsDone = Math.min(done[2] ?? 0, twinsRequired);
+  const practiceDone = singlesDone >= singlesRequired && twinsDone >= twinsRequired;
+  const questionnaireDone = Boolean(user.questionnaireSubmission);
+  const practiceEndsAt = new Date(new Date(user.createdAt ?? now).getTime() + env.APPRENTICE_DAYS * DAY);
   let stage = 'complete';
-  if (!isMember && singlesDone < singlesRequired) stage = 'single';
-  else if (!isMember && twinsDone < twinsRequired) stage = 'twin';
+  if (!isMember) {
+    if (singlesDone < singlesRequired) stage = 'single';
+    else if (twinsDone < twinsRequired) stage = 'twin';
+    else if (!questionnaireDone) stage = 'questionnaire';
+  }
   const current =
     active && Object.values(APPRENTICE_LENGTHS).includes(active.length)
       ? { id: active.id, length: active.length, label: optionFor(active.length).label, readingsDone: active.revealedTiles.length }
       : null;
-  return { stage, singlesDone, singlesRequired, twinsDone, twinsRequired, current, complete: stage === 'complete' };
+  return {
+    stage,
+    singlesDone,
+    singlesRequired,
+    twinsDone,
+    twinsRequired,
+    practiceDays: env.APPRENTICE_DAYS,
+    practiceEndsAt,
+    practiceLate: !isMember && !practiceDone && now > practiceEndsAt,
+    questionnaireDone,
+    current,
+    complete: stage === 'complete',
+  };
 }
 
 /**

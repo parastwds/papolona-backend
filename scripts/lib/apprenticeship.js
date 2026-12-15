@@ -1,7 +1,8 @@
 /**
  * Development scripts only: completes an account's apprenticeship in the database, the way the app would
  * have: Singles, then Twins (APPRENTICE_SINGLES and APPRENTICE_TWINS, see series.apprenticeship), every
- * reading passed. Series it already completed count. One reading a day, the newest two days ago.
+ * reading passed. Series it already completed count. One reading a day, the newest two days ago. The
+ * questionnaire is not answered here: accounts made by the seed scripts answer it at sign-up.
  */
 
 const env = require('../../src/config/env');

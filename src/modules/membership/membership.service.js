@@ -4,7 +4,7 @@ const db = require('../../db');
 const billingService = require('../billing/billing.service');
 const ApiError = require('../../utils/ApiError');
 const logger = require('../../utils/logger');
-const { sendMail } = require('../../utils/mailer');
+const { sendMail, templates } = require('../../utils/mailer');
 const users = require('../users/users.service');
 const series = require('../series/series.service');
 const standing = require('./standing');
@@ -13,8 +13,8 @@ const push = require('../push/push.service');
 
 /**
  * Membership, in three steps:
- * - Apprentice ('probation'): APPRENTICE_SINGLES Single series completed, then APPRENTICE_TWINS Twin series
- *   (see series.apprenticeship).
+ * - Apprentice ('probation'): APPRENTICE_SINGLES Singles, then APPRENTICE_TWINS Twins, then the
+ *   questionnaire (see series.apprenticeship). Joining sends the graduation certificate by email.
  * - Member: once the apprenticeship is complete the user joins the collective and chooses a membership
  *   (MEMBERSHIP_TYPES: Explorer, Creator or Collector), which unlocks series. Explorer and Collector start
  *   at once. Creator starts provisional: they read like an Explorer until their first Level 1 conversion
@@ -322,6 +322,9 @@ async function getStatus(signedIn, now = new Date()) {
     canRead: series.canRead(user),
     // 'provisional' until a Creator's first Level 1 conversion, then 'full'; null for other memberships.
     creatorStage: isCreativeInvestor(user, now) ? null : creatorStage(user),
+    // Choosing Creator now starts provisional and free until the first Level 1 NFT (false for someone who was
+    // a full Creator before: their first month is charged at once).
+    creatorStartsFree: !user.creatorConfirmedAt,
     // Offering their own art as editions: full Creators and Creative Investors.
     canOfferArt:
       isCreativeInvestor(user, now) ||
@@ -362,7 +365,7 @@ async function join(user, typeId) {
   if (!probation.complete) {
     throw ApiError.forbidden(
       'PROBATION_INCOMPLETE',
-      `Membership opens after the apprenticeship: ${probation.singlesRequired} Singles, then ${probation.twinsRequired} Twins, every reading passed. So far: ${probation.singlesDone} Singles and ${probation.twinsDone} Twins.`,
+      `Membership opens after the apprenticeship: ${probation.singlesRequired} Singles, ${probation.twinsRequired} Twins, then the questionnaire. So far: ${probation.singlesDone} Singles and ${probation.twinsDone} Twins.`,
     );
   }
   // Short of pennies for a paid membership: refused before anything changes.
@@ -379,6 +382,11 @@ async function join(user, typeId) {
   }
   const payment = await chargeMembership(user, type);
   const updated = await db.users.findById(user.id);
+  // Joining is graduating from the apprenticeship: the certificate goes out by email.
+  const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  sendMail({ to: user.email, ...templates.graduation(user.name, { membership: type.title, date }) }).catch((err) =>
+    logger.error('Graduation mail failed', err),
+  );
   return { membership: await getStatus(updated), payment: payment && toPayment(payment) };
 }
 

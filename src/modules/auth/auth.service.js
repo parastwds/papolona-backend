@@ -47,16 +47,19 @@ async function register(input, meta) {
 }
 
 /**
- * Creates an account from a questionnaire submission (cohort, legal acceptance, session, welcome mail).
- * Shared by email registration and first-time Google sign-in. Every account starts with a mobile number.
+ * Creates an account (legal acceptance, session, welcome mail), with the cohort of a questionnaire submission
+ * when one is given (app builds from before the questionnaire moved after the Singles and Twins). Shared by
+ * email registration and first-time Google sign-in. Every account starts with a mobile number.
  */
 async function createAccount(fields, questionnaireSubmissionId, meta) {
   // Registering implies acceptance of the currently published Terms and Privacy Policy.
   const current = await legalService.getCurrentLegalVersions();
 
-  const submission = await db.submissions.findById(questionnaireSubmissionId);
-  if (!submission) throw ApiError.badRequest('QUESTIONNAIRE_INVALID', 'Please complete the questionnaire before registering.');
-  if (submission.linkedUserId) throw ApiError.conflict('QUESTIONNAIRE_ALREADY_USED', 'Please complete the questionnaire again.');
+  const submission = questionnaireSubmissionId ? await db.submissions.findById(questionnaireSubmissionId) : null;
+  if (questionnaireSubmissionId && !submission) {
+    throw ApiError.badRequest('QUESTIONNAIRE_INVALID', 'Please complete the questionnaire before registering.');
+  }
+  if (submission?.linkedUserId) throw ApiError.conflict('QUESTIONNAIRE_ALREADY_USED', 'Please complete the questionnaire again.');
 
   if (await db.users.emailTaken(fields.email)) {
     throw ApiError.conflict('EMAIL_TAKEN', 'An account with this email already exists. Try logging in instead.');
@@ -68,10 +71,12 @@ async function createAccount(fields, questionnaireSubmissionId, meta) {
   try {
     user = await db.users.create({
       ...fields,
-      cohort: submission.cohort,
-      readinessTier: submission.readinessTier,
-      segmentTags: submission.tags,
-      questionnaireSubmission: submission.id,
+      ...(submission && {
+        cohort: submission.cohort,
+        readinessTier: submission.readinessTier,
+        segmentTags: submission.tags,
+        questionnaireSubmission: submission.id,
+      }),
       legal: { termsVersion: current.termsVersion, privacyVersion: current.privacyVersion, acceptedAt: now },
     });
   } catch (err) {
@@ -84,7 +89,7 @@ async function createAccount(fields, questionnaireSubmissionId, meta) {
   }
 
   // Link atomically so one submission can never be claimed by two accounts.
-  const linked = await db.submissions.linkToUser(submission.id, user.id, now);
+  const linked = !submission || (await db.submissions.linkToUser(submission.id, user.id, now));
   if (!linked) {
     await db.users.remove(user.id);
     throw ApiError.conflict('QUESTIONNAIRE_ALREADY_USED', 'Please complete the questionnaire again.');
@@ -106,9 +111,9 @@ async function createAccount(fields, questionnaireSubmissionId, meta) {
  * Sign in or sign up with a Google ID token from the app.
  * 1. Known Google account → log in.
  * 2. Existing account with the same (Google-verified) email → link Google, log in.
- * 3. Otherwise create an account, which needs a questionnaire submission like email sign-up;
- *    without one, ACCOUNT_NOT_FOUND tells the app to send the user to the questionnaire.
- *    It also needs a mobile number, which Google does not share: PHONE_REQUIRED asks the app for it.
+ * 3. Otherwise create an account. It needs a mobile number, which Google does not share: with neither a
+ *    number nor a questionnaire submission (the old sign-up), ACCOUNT_NOT_FOUND tells the app to send the
+ *    user to sign-up; with a submission but no number, PHONE_REQUIRED asks the app for it.
  */
 async function googleSignIn({ idToken, questionnaireSubmissionId, phone }, meta) {
   const claims = await google.verifyIdToken(idToken);
@@ -137,7 +142,7 @@ async function googleSignIn({ idToken, questionnaireSubmissionId, phone }, meta)
     return { user: await userPayload(user), tokens, created: false };
   }
 
-  if (!questionnaireSubmissionId) {
+  if (!questionnaireSubmissionId && !phone) {
     throw ApiError.notFound('ACCOUNT_NOT_FOUND', 'There is no Papolona account for this Google account yet.');
   }
   if (!phone) throw ApiError.badRequest('PHONE_REQUIRED', 'Enter your mobile number to create your account.');

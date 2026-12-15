@@ -1,6 +1,7 @@
 const { Router } = require('express');
 const { z } = require('zod');
 const validate = require('../../middleware/validate');
+const { requireAuth } = require('../../middleware/auth');
 const { clientMeta } = require('../../utils/request');
 const onboardingService = require('./onboarding.service');
 
@@ -35,6 +36,15 @@ router.get('/questionnaire', async (_req, res) => {
  */
 router.post('/questionnaire/submit', validate({ body: submitSchema }), async (req, res) => {
   const data = await onboardingService.submit(req.body, clientMeta(req));
+  res.status(201).json({ success: true, data });
+});
+
+/**
+ * POST /onboarding/questionnaire/me — the questionnaire answered after sign-up, by the signed-in user (an
+ * apprentice once their Singles and Twins are done). Same body as /submit. 409 QUESTIONNAIRE_DONE.
+ */
+router.post('/questionnaire/me', requireAuth, validate({ body: submitSchema }), async (req, res) => {
+  const data = await onboardingService.submitForUser(req.user, req.body, clientMeta(req));
   res.status(201).json({ success: true, data });
 });
 

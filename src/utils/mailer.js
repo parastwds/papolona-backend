@@ -134,7 +134,30 @@ const templates = {
     subject: 'Welcome to Papolona',
     text:
       `Hello ${name},\n\nYour Papolona account has been created. ` +
-      `You are now in the learning and probation stage. Begin with Induction Level 1 in the app.\n\nPapolona`,
+      `Your apprenticeship begins in the Journal: 10 Single readings, then 10 Twins.\n\nPapolona`,
+  }),
+  graduation: (name, { membership, date }) => ({
+    subject: 'Your Papolona graduation certificate',
+    text: [
+      `Hello ${name},`,
+      '',
+      'Congratulations: you have graduated from the Papolona apprenticeship.',
+      '',
+      '------------------------------------------------------------',
+      '                 PAPOLONA · CERTIFICATE OF GRADUATION',
+      '',
+      `  This certifies that ${name}`,
+      '  completed the Papolona apprenticeship: 10 Single and 10 Twin',
+      '  readings, each approved for poetic coherence, and joined the',
+      `  collective${membership ? ` as ${/^[aeiou]/i.test(membership) ? 'an' : 'a'} ${membership}` : ''}.`,
+      '',
+      `  ${date}`,
+      '------------------------------------------------------------',
+      '',
+      'Welcome to the collective.',
+      '',
+      'Papolona',
+    ].join('\n'),
   }),
 };
 
