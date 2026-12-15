@@ -266,6 +266,16 @@ module.exports = {
     await db().update(U).set({ membershipType, membershipTypeSince: now, updatedAt: now }).where(eq(U.id, id));
   },
 
+  /** Moves a member from membership `from` to Explorer. Resolves to false when they no longer had it. */
+  async demoteFrom(id, from, now = new Date()) {
+    const rows = await db()
+      .update(U)
+      .set({ membershipType: 'explorer', membershipTypeSince: now, updatedAt: now })
+      .where(and(eq(U.id, id), eq(U.membershipType, from)))
+      .returning({ id: U.id });
+    return rows.length > 0;
+  },
+
   /**
    * Collectors to remind that they can start creating too: members as Collectors since `since` or before,
    * who want product updates and were last reminded before `since` (or never). [{ id, name, email }].

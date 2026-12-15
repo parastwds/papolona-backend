@@ -401,7 +401,8 @@ const userBadges = pgTable(
 );
 
 // membership: the old one-time fee (membership is free now); publish: adding a series to the collective artwork.
-// wallet_deposit: money put into the member's (demo) wallet; collector_fee: the Collector's two-monthly fee;
+// wallet_deposit: money put into the member's (demo) wallet; collector_fee: the Collector's old two-monthly fee (no longer
+// charged);
 // donation: a gift to Papolona from any user.
 // penny_pack: Papolona pennies bought with real money, the only real-money payment; the others are paid in
 // pennies (provider 'pennies', currency PNY, amountCents in pennies) and kept here for standing and receipts.

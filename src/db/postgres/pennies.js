@@ -2,6 +2,7 @@ const { and, desc, eq, isNull, lt, or, sql } = require('drizzle-orm');
 const { db } = require('./connection');
 const { payments: P, pennyTransactions: T, users: U } = require('./schema');
 const ApiError = require('../../utils/ApiError');
+const env = require('../../config/env');
 
 /**
  * Papolona pennies: each user's balance (users.wallet_cents) and every change to it (penny_transactions).
@@ -26,9 +27,32 @@ const notEnough = (needed, balance) =>
     balance,
   });
 
-/** Takes `amount` pennies from the user within `tx`. Resolves to the new balance; throws when short. */
+// A Collector (not a Creative Investor) keeps at least COLLECTOR_MIN_WALLET_CENTS: a spend that would take
+// them below it is refused.
+const collectorMinimum = (needed, balance) =>
+  new ApiError(
+    402,
+    'COLLECTOR_MINIMUM',
+    `As a Collector you keep at least ${env.COLLECTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies. Top up to ${needed.toLocaleString('en-US')} pennies to do this.`,
+    { needed, balance, minimum: env.COLLECTOR_MIN_WALLET_CENTS },
+  );
+
+/**
+ * Takes `amount` pennies from the user within `tx`. Resolves to the new balance; throws when short, or
+ * when it would take a Collector below their minimum.
+ */
 async function spendIn(tx, userId, amount, reason, refId = null, now = new Date()) {
   if (!Number.isInteger(amount) || amount <= 0) throw new Error(`Invalid penny amount: ${amount}`);
+  if (env.COLLECTOR_MIN_WALLET_CENTS > 0) {
+    const [u] = await tx
+      .select({ status: U.status, type: U.membershipType, ci: U.creativeInvestorUntil, balance: U.walletCents })
+      .from(U)
+      .where(eq(U.id, userId));
+    const collector = u && u.status === 'member' && u.type === 'collector' && !(u.ci && new Date(u.ci) > now);
+    if (collector && u.balance >= amount && u.balance - amount < env.COLLECTOR_MIN_WALLET_CENTS) {
+      throw collectorMinimum(amount + env.COLLECTOR_MIN_WALLET_CENTS, u.balance);
+    }
+  }
   const [row] = await tx
     .update(U)
     .set({ walletCents: sql`${U.walletCents} - ${amount}`, updatedAt: now })

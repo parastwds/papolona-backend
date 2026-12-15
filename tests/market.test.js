@@ -89,12 +89,12 @@ async function activeSeller(name = 'Asha Verma') {
 }
 
 describe('conversion and active membership', () => {
-  test('series are named Triple, Hexa, Dozen and Double Dozen, with conversion prices', async () => {
+  test('series are named Single, Twin, then Level 1 to 4, with conversion prices', async () => {
     const { token } = await member();
     const { options } = (await api().get('/api/v1/series/options').set(bearer(token))).body.data;
-    expect(options.map((o) => o.label)).toEqual(['Single', 'Twin', 'Triple', 'Hexa', 'Dozen', 'Double Dozen']);
+    expect(options.map((o) => o.label)).toEqual(['Single', 'Twin', 'Level 1', 'Level 2', 'Level 3', 'Level 4']);
     const triple = await complete(token, 3);
-    expect(triple).toMatchObject({ label: 'Triple', convertedAt: null, acquired: false, listing: null });
+    expect(triple).toMatchObject({ label: 'Level 1', convertedAt: null, acquired: false, listing: null });
     expect(triple.conversionPrice).toEqual({ amountCents: 9000, currency: 'PNY' });
   });
 

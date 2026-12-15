@@ -119,16 +119,14 @@ const schema = z.object({
   CREATIVE_INVESTOR_CENTS: z.coerce.number().int().positive().default(5000000),
   CREATIVE_INVESTOR_MONTHS: z.coerce.number().int().positive().default(12),
   CREATIVE_INVESTOR_REMINDER_DAYS: z.coerce.number().int().positive().default(30),
-  // Creators and Collectors keep their membership by meeting its terms within each period of this many days,
-  // counted from when they chose it; otherwise they return to Explorer. Demo values while no payment
-  // method is set up:
+  // Creators keep their membership by converting a series within each period of this many days, counted
+  // from when they chose it; otherwise they return to Explorer. Demo values while no payment method is set up:
   STANDING_PERIOD_DAYS: z.coerce.number().int().positive().default(60),
-  // Collector: buy a member's NFT and keep at least this wallet balance, or pay the Collector fee.
-  COLLECTOR_MIN_WALLET_CENTS: z.coerce.number().int().nonnegative().default(10000),
-  COLLECTOR_FEE_CENTS: z.coerce.number().int().positive().default(5000),
-  // A Collector who buys at least this much art (NFTs from members) in 12 months keeps the membership
-  // for those 12 months, without the fee or the wallet minimum.
-  COLLECTOR_ART_YEAR_CENTS: z.coerce.number().int().positive().default(1000000),
+  // Collectors keep theirs by buying a member's NFT within each period of this many days, and by keeping at
+  // least COLLECTOR_MIN_WALLET_CENTS pennies (no spend may take them below it; joining needs it). Missing
+  // the NFT forfeits the membership (back to Explorer, pennies kept).
+  COLLECTOR_PERIOD_DAYS: z.coerce.number().int().positive().default(30),
+  COLLECTOR_MIN_WALLET_CENTS: z.coerce.number().int().nonnegative().default(100000),
   // Creator: the deposit suggested at the start of each period, for the conversions to come.
   CREATOR_DEPOSIT_CENTS: z.coerce.number().int().positive().default(9000),
   // Where each retreat application is emailed. Unset = the SMTP account (SMTP_USER), else MAIL_FROM's address.

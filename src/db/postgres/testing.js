@@ -71,6 +71,11 @@ module.exports = {
   },
 
   /** Makes a Creator a full Creator now, as their first Level 1 conversion would. */
+  /** Moves the user's payments for `purpose` back to `date`. */
+  async backdatePayments(userId, purpose, date) {
+    await db().execute(sql`update payments set created_at = ${date} where user_id = ${userId} and purpose = ${purpose}`);
+  },
+
   async confirmCreator(userId) {
     assertTest();
     await db().update(users).set({ creatorConfirmedAt: new Date() }).where(eq(users.id, userId));

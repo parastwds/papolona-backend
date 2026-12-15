@@ -57,13 +57,6 @@ router.post('/donation', changeLimiter, validate({ body: donationSchema }), asyn
   res.status(201).json({ success: true, data: await membershipService.donate(req.user, req.body.amountCents) });
 });
 
-/**
- * POST /membership/collector-fee — pays the Collector fee for the current period (demo payments).
- * Returns { membership, payment }. 403 COLLECTORS_ONLY, 503 PAYMENTS_UNAVAILABLE.
- */
-router.post('/collector-fee', changeLimiter, async (req, res) => {
-  res.status(201).json({ success: true, data: await membershipService.payCollectorFee(req.user) });
-});
 
 const stoneSchema = z.object({
   recipientName: z.string().trim().min(1).max(120),

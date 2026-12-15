@@ -91,7 +91,8 @@ const stonePrice = () => packagePrice(PACKAGES[0]);
  * demo payments charge the first month of a paid one):
  * - Explorer: free; singles, twins and Level 1 series only; cannot convert or sell (no profit).
  * - Creator: every level; converts and sells NFTs; must convert at least once every two months.
- * - Collector: free to join; buys NFTs, no readings (series.canRead); supports the ecosystem every two months.
+ * - Collector: free, but needs COLLECTOR_MIN_WALLET_CENTS; buys NFTs, no readings (series.canRead); buys a
+ *   member's NFT every month or forfeits the membership (back to Explorer, pennies kept).
  */
 const MEMBERSHIP_TYPES = [
   {
@@ -123,14 +124,13 @@ const MEMBERSHIP_TYPES = [
     id: 'collector',
     title: 'Collector',
     tagline: 'For collecting and provenance',
+    // The terms (see standing.js), as the client worded them.
     benefits: [
-      "Buy members' NFTs on the marketplace",
-      'Bid in the Collectors’ auctions and adopt series',
-      'No readings: the membership is for collecting',
-      'Every two months: buy a member NFT and keep a minimum wallet balance, or pay the Collector fee',
-      // The yearly alternative (see standing.js): enough art in 12 months covers those 12 months.
-      `Or buy art worth €${(env.COLLECTOR_ART_YEAR_CENTS / 100).toLocaleString('en-US')} or more within 12 months, which covers those 12 months`,
-      'Collection management and rarity rankings',
+      "Buy Papolona members' NFTs at auction, or adopt their series",
+      "Every month, buy a member's NFT",
+      `Keep a minimum balance of ${env.COLLECTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies`,
+      'Collection management',
+      'Failure to comply forfeits the membership',
     ],
     priceCents: () => env.MEMBERSHIP_COLLECTOR_CENTS,
   },
@@ -325,6 +325,8 @@ async function getStatus(signedIn, now = new Date()) {
     // Choosing Creator now starts provisional and free until the first Level 1 NFT (false for someone who was
     // a full Creator before: their first month is charged at once).
     creatorStartsFree: !user.creatorConfirmedAt,
+    // What Collector asks to hold, at all times (joining needs it too).
+    collectorMinWalletCents: env.COLLECTOR_MIN_WALLET_CENTS,
     // Offering their own art as editions: full Creators and Creative Investors.
     canOfferArt:
       isCreativeInvestor(user, now) ||
@@ -368,6 +370,7 @@ async function join(user, typeId) {
       `Membership opens after the apprenticeship: ${probation.singlesRequired} Singles, ${probation.twinsRequired} Twins, then the questionnaire. So far: ${probation.singlesDone} Singles and ${probation.twinsDone} Twins.`,
     );
   }
+  assertCollectorMinimum(user, type);
   // Short of pennies for a paid membership: refused before anything changes.
   const fee = type.id === 'creator' && !user.creatorConfirmedAt ? 0 : type.priceCents();
   if (fee > (user.walletCents ?? 0)) {
@@ -390,6 +393,20 @@ async function join(user, typeId) {
   return { membership: await getStatus(updated), payment: payment && toPayment(payment) };
 }
 
+/** Collector needs its minimum balance from the start (Creative Investors have no terms). */
+function assertCollectorMinimum(user, type) {
+  if (type.id !== 'collector' || isCreativeInvestor(user)) return;
+  const balance = user.walletCents ?? 0;
+  if (balance < env.COLLECTOR_MIN_WALLET_CENTS) {
+    throw new ApiError(
+      402,
+      'NOT_ENOUGH_PENNIES',
+      `Collector needs a balance of ${env.COLLECTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies.`,
+      { needed: env.COLLECTOR_MIN_WALLET_CENTS, balance },
+    );
+  }
+}
+
 /**
  * Switches a member's membership, at any time. Each switch to a paid membership charges its first month
  * again in pennies, even if the member had it before; Collector is free. Switching to Creator starts
@@ -405,6 +422,7 @@ async function chooseType(user, typeId) {
   if (user.membershipType === type.id) {
     throw ApiError.conflict('SAME_MEMBERSHIP', `This is already your membership.`);
   }
+  assertCollectorMinimum(user, type);
   const payment = await chargeMembership(user, type);
   await db.users.setMembershipType(user.id, type.id);
   const updated = await db.users.findById(user.id);
@@ -484,15 +502,6 @@ async function applyForRetreat(user, motivation) {
   return { application, membership: await getStatus(user) };
 }
 
-/** Pays the Collector fee for the current period in pennies. Collectors only. Resolves to { membership, payment }. */
-async function payCollectorFee(user) {
-  if (user.status !== 'member' || user.membershipType !== 'collector') {
-    throw ApiError.forbidden('COLLECTORS_ONLY', 'The Collector fee is for Collectors.');
-  }
-  const { payment } = await db.pennies.pay(user.id, 'collector_fee', env.COLLECTOR_FEE_CENTS, 'collector_fee');
-  return { membership: await getStatus(await db.users.findById(user.id)), payment: toPayment(payment) };
-}
-
 const MIN_DONATION_CENTS = 100;
 // Up to 100,000: enough for a gift that makes the giver a Creative Investor.
 const MAX_DONATION_CENTS = 10000000;
@@ -527,7 +536,6 @@ async function donate(user, amountCents) {
 module.exports = {
   getStatus,
   donate,
-  payCollectorFee,
   creatorStage,
   creativeInvestorStatus,
   grantCreativeInvestor,

@@ -170,9 +170,9 @@ describe('standing: Creators and Collectors keep their membership by meeting its
     return member;
   }
   // Moves the start of the member's current period back past its end.
+  // A Collector's period is a month, a Creator's two: past both.
   const periodOver = (userId) =>
     db.users.update(userId, { membershipTypeSince: new Date(Date.now() - (env.STANDING_PERIOD_DAYS + 1) * DAY) });
-  const payFee = (token) => api().post('/api/v1/membership/collector-fee').set(bearer(token)).send({});
   const recordPurchase = (userId) =>
     db.payments.record(userId, 'nft_purchase', { amountCents: 9000, currency: 'USD', provider: 'demo' });
 
@@ -182,8 +182,9 @@ describe('standing: Creators and Collectors keep their membership by meeting its
 
     const collector = await memberAs('collector');
     const res = (await status(collector.token)).body.data;
-    expect(res.standing).toMatchObject({ required: true, type: 'collector', met: true, periodDays: env.STANDING_PERIOD_DAYS });
-    expect(new Date(res.standing.dueBy).getTime()).toBeGreaterThan(Date.now() + (env.STANDING_PERIOD_DAYS - 1) * DAY);
+    expect(res.standing).toMatchObject({ required: true, type: 'collector', met: true, periodDays: env.COLLECTOR_PERIOD_DAYS });
+    expect(new Date(res.standing.dueBy).getTime()).toBeGreaterThan(Date.now() + (env.COLLECTOR_PERIOD_DAYS - 1) * DAY);
+    expect(new Date(res.standing.dueBy).getTime()).toBeLessThan(Date.now() + (env.COLLECTOR_PERIOD_DAYS + 1) * DAY);
   });
 
   test('a Collector who did nothing in the period returns to Explorer', async () => {
@@ -195,61 +196,54 @@ describe('standing: Creators and Collectors keep their membership by meeting its
     expect((await status(token)).body.data.demotedFrom).toBeNull();
   });
 
-  test('the Collector fee keeps a Collector; it is paid in pennies', async () => {
+  test('a member NFT bought in the last month keeps a Collector; a month later they return to Explorer, pennies kept', async () => {
     const { token, userId } = await memberAs('collector');
-    await periodOver(userId);
-    // 1,000 pennies to start with: not enough for the fee.
-    const short = await payFee(token);
-    expect(short.status).toBe(402);
-    expect(short.body.error).toMatchObject({ code: 'NOT_ENOUGH_PENNIES', details: { needed: env.COLLECTOR_FEE_CENTS, balance: 1000 } });
-    await givePennies(userId, env.COLLECTOR_FEE_CENTS);
-    const paid = await payFee(token);
-    expect(paid.status).toBe(201);
-    expect(paid.body.data.payment).toMatchObject({
-      purpose: 'collector_fee',
-      amountCents: env.COLLECTOR_FEE_CENTS,
-      currency: 'PNY',
-    });
-    expect(paid.body.data.membership.wallet.balanceCents).toBe(1000);
-    expect(paid.body.data.membership).toMatchObject({ membershipType: 'collector', standing: { met: true } });
-  });
-
-  test('a purchase keeps a Collector only while the wallet holds the minimum', async () => {
-    const { token, userId } = await memberAs('collector');
+    await givePennies(userId, 5000);
     await recordPurchase(userId);
+    await db.testing.backdatePayments(userId, 'nft_purchase', new Date(Date.now() - 10 * DAY));
     await periodOver(userId);
-    // Bought, but the wallet is empty: the period has ended.
     let res = (await status(token)).body.data;
-    expect(res.membershipType).toBe('explorer');
+    expect(res).toMatchObject({ membershipType: 'collector', standing: { met: true } });
+    expect(new Date(res.standing.dueBy).getTime()).toBeLessThan(Date.now() + (env.COLLECTOR_PERIOD_DAYS - 9) * DAY);
 
-    // Back to Collector (a new first period), then a purchase with the minimum in the wallet.
-    await choose(token, 'collector');
-    await givePennies(userId, env.COLLECTOR_MIN_WALLET_CENTS);
-    await recordPurchase(userId);
-    await periodOver(userId);
-    res = (await status(token)).body.data;
-    expect(res).toMatchObject({ membershipType: 'collector', standing: { met: true, walletOk: true } });
+    await db.testing.backdatePayments(userId, 'nft_purchase', new Date(Date.now() - (env.COLLECTOR_PERIOD_DAYS + 1) * DAY));
+    const before = (await status(token)).body.data;
+    expect(before).toMatchObject({ membershipType: 'explorer', demotedFrom: 'collector' });
+    expect(before.wallet.balanceCents).toBe(res.wallet.balanceCents);
+
+    // The old Collector fee is gone.
+    expect((await api().post('/api/v1/membership/collector-fee').set(bearer(token)).send({})).status).toBe(404);
   });
 
-  test('art worth the yearly amount in 12 months keeps a Collector for those 12 months, wallet or not', async () => {
-    const { token, userId } = await memberAs('collector');
-    const buy = (amountCents) =>
-      db.payments.record(userId, 'nft_purchase', { amountCents, currency: 'USD', provider: 'demo' });
-    await buy(env.COLLECTOR_ART_YEAR_CENTS - 4000);
-    await buy(4000);
-    await periodOver(userId);
-    const res = (await status(token)).body.data;
-    expect(res).toMatchObject({
-      membershipType: 'collector',
-      standing: {
-        met: true,
-        walletOk: false,
-        artYearCents: env.COLLECTOR_ART_YEAR_CENTS,
-        artYearTargetCents: env.COLLECTOR_ART_YEAR_CENTS,
-      },
+  describe('the Collector minimum balance', () => {
+    const MIN = 100000;
+    beforeEach(() => {
+      env.COLLECTOR_MIN_WALLET_CENTS = MIN;
     });
-    // Covered until the oldest purchase it needed is a year old.
-    expect(new Date(res.standing.dueBy).getTime()).toBeGreaterThan(Date.now() + 364 * DAY);
+    afterEach(() => {
+      env.COLLECTOR_MIN_WALLET_CENTS = 0;
+    });
+
+    test('Collector needs the minimum to join; a spend may not take them below it', async () => {
+      const member = await signedIn({ graduated: true });
+      const short = await join(member.token, { type: 'collector' });
+      expect(short.status).toBe(402);
+      expect(short.body.error).toMatchObject({ code: 'NOT_ENOUGH_PENNIES', details: { needed: MIN } });
+
+      await givePennies(member.userId, MIN);
+      expect((await join(member.token, { type: 'collector' })).status).toBe(201);
+      const balance = (await status(member.token)).body.data.wallet.balanceCents;
+      expect((await status(member.token)).body.data.standing).toMatchObject({ minWalletCents: MIN, walletOk: true });
+
+      // Anything that would take them below the minimum is refused, with what to top up to.
+      const spent = db.pennies.spend(member.userId, balance - MIN + 1, 'message_request');
+      await expect(spent).rejects.toMatchObject({
+        status: 402,
+        code: 'COLLECTOR_MINIMUM',
+        details: { needed: balance + 1, balance },
+      });
+      await db.pennies.spend(member.userId, balance - MIN, 'message_request');
+    });
   });
 
   test('a provisional Creator has no terms; a full Creator who converted nothing in the period returns to Explorer', async () => {
@@ -283,10 +277,6 @@ describe('standing: Creators and Collectors keep their membership by meeting its
     expect(sent()).toBe(before + 1);
   });
 
-  test('the Collector fee is for Collectors', async () => {
-    const { token } = await memberAs('explorer');
-    expect((await payFee(token)).body.error.code).toBe('COLLECTORS_ONLY');
-  });
 });
 
 describe('donations', () => {

@@ -30,10 +30,10 @@ const { isCreativeInvestor } = require('../membership/creativeInvestor');
 const OPTIONS = [
   { length: 1, label: 'Single', rows: 1, cols: 1, rarity: 'common', badge: null, nftEligible: false },
   { length: 2, label: 'Twin', rows: 1, cols: 2, rarity: 'common', badge: null, nftEligible: false },
-  { length: 3, label: 'Triple', rows: 1, cols: 3, rarity: 'common', badge: null, nftEligible: true },
-  { length: 6, label: 'Hexa', rows: 2, cols: 3, rarity: 'epic', badge: null, nftEligible: true },
-  { length: 12, label: 'Dozen', rows: 4, cols: 3, rarity: 'mythic', badge: null, nftEligible: true },
-  { length: 24, label: 'Double Dozen', rows: 8, cols: 3, rarity: 'legendary', badge: null, nftEligible: true },
+  { length: 3, label: 'Level 1', rows: 1, cols: 3, rarity: 'common', badge: null, nftEligible: true },
+  { length: 6, label: 'Level 2', rows: 2, cols: 3, rarity: 'epic', badge: null, nftEligible: true },
+  { length: 12, label: 'Level 3', rows: 4, cols: 3, rarity: 'mythic', badge: null, nftEligible: true },
+  { length: 24, label: 'Level 4', rows: 8, cols: 3, rarity: 'legendary', badge: null, nftEligible: true },
 ];
 // What converting each level's set of emblems into an NFT costs, in Papolona pennies (the client's
 // provisional prices). Prices are set per level, as a class, so they change together; the same values are
@@ -482,7 +482,7 @@ async function convertible(signedIn, id) {
     );
   }
   if (!optionFor(series.length)?.nftEligible) {
-    throw ApiError.forbidden('NOT_MINT_ELIGIBLE', 'Only Triple, Hexa, Dozen and Double Dozen series can be converted into NFTs.');
+    throw ApiError.forbidden('NOT_MINT_ELIGIBLE', 'Only Level 1 to 4 series can be converted into NFTs.');
   }
   return series;
 }
