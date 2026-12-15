@@ -1,0 +1,1 @@
+ALTER TABLE "nft_listings" ADD COLUMN "start_price_cents" integer;

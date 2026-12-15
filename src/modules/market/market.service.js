@@ -10,19 +10,22 @@ const series = require('../series/series.service');
 const standing = require('../membership/standing');
 const { isCreativeInvestor } = require('../membership/creativeInvestor');
 const push = require('../push/push.service');
+const dutch = require('./dutch');
 
 /**
  * The marketplace: active members sell the NFTs they own (converted emblems, their own or bought).
  * Papolona is the seller's agent and offers each NFT to Collectors first:
- * - Collectors' auction: for AUCTION_COLLECTOR_DAYS (30) after listing, only Collector members see the NFT
- *   and bid on it, from the seller's starting price (at least Papolona's suggested minimum). Each bid must
- *   beat the highest so far. When the days are up the highest bidder wins and pays their bid.
- * - Open to all: with no bids by then, anyone signed in can buy it at the starting price, apprentices and
- *   members who are not active included.
- * Everything is in Papolona pennies: a bid holds the bidder's pennies until they are outbid (then they are
- * given back), the winner's held bid pays for the NFT, a buyer pays at once. Papolona keeps
- * MARKET_FEE_PERCENT of each sale and the seller's share goes into their wallet. The seller can withdraw a
- * listing only while it has no bids.
+ * - Collectors' Dutch auction: for AUCTION_COLLECTOR_DAYS (7) after listing, only Collector members (and
+ *   Creative Investors) see the NFT. Its price starts at the seller's starting price (at least the floor,
+ *   AUCTION_START_MULTIPLE times the conversion price suggested) and drops every AUCTION_STEP_MINUTES to
+ *   the floor (AUCTION_FLOOR_MULTIPLE times the conversion price). The first Collector to buy pays the
+ *   price at that moment, and the auction ends. See dutch.js.
+ * - Open to all: with no buyer by then, anyone signed in can buy it at the floor, apprentices and members
+ *   who are not active included.
+ * Everything is in Papolona pennies, paid at once. Papolona keeps MARKET_FEE_PERCENT of each sale and the
+ * seller's share goes into their wallet. The seller can withdraw a listing at any time.
+ * Listings from before the Dutch auction were ascending auctions (bids that each beat the highest, the
+ * highest winning when it closed); those still open finish that way.
  */
 
 // 100 to 10,000,000 pennies.
@@ -52,9 +55,27 @@ const formatMoney = (cents, currency) =>
 function auctionOf(offer, bids, viewer, now) {
   const mine = offer.sellerId === viewer.id;
   const inAuction = offer.status === 'active' && !!offer.collectorsUntil && new Date(offer.collectorsUntil) > now;
+  if (dutch.isDutch(offer)) {
+    const next = inAuction ? dutch.nextDrop(offer, now) : null;
+    return {
+      kind: 'dutch',
+      phase: inAuction ? 'collectors' : 'open',
+      collectorsUntil: offer.collectorsUntil,
+      startPriceCents: offer.startPriceCents,
+      floorPriceCents: offer.status === 'active' ? offer.priceCents : null,
+      currentPriceCents: dutch.currentPrice(offer, now),
+      nextDropAt: next?.at ?? null,
+      nextPriceCents: next?.priceCents ?? null,
+      bidCount: 0,
+      canBid: false,
+      // During the auction, Collectors only; after it, anyone.
+      canBuy: offer.status === 'active' && !mine && (!inAuction || isCollector(viewer)),
+    };
+  }
   const highestCents = bids?.highestCents ?? null;
   const highestBidMine = !!bids && bids.highestBidderId === viewer.id;
   return {
+    kind: 'bids',
     phase: inAuction ? 'collectors' : 'open',
     collectorsUntil: offer.collectorsUntil,
     bidCount: bids?.count ?? 0,
@@ -70,10 +91,12 @@ function auctionOf(offer, bids, viewer, now) {
 /** A listing for the app: the NFT, its seller's public name, its auction and (for the seller) the split. */
 function toPublicOffer(offer, viewer, bids = null, now = new Date()) {
   const mine = offer.sellerId === viewer.id;
-  const feeCents = offer.feeCents ?? Math.round((offer.priceCents * env.MARKET_FEE_PERCENT) / 100);
+  // What it costs now: a Dutch auction's price drops until it is bought.
+  const priceCents = dutch.currentPrice(offer, now);
+  const feeCents = offer.feeCents ?? Math.round((priceCents * env.MARKET_FEE_PERCENT) / 100);
   return {
     id: offer.id,
-    priceCents: offer.priceCents,
+    priceCents,
     currency: offer.currency,
     status: offer.status,
     createdAt: offer.createdAt,
@@ -84,7 +107,7 @@ function toPublicOffer(offer, viewer, bids = null, now = new Date()) {
     // What the seller gets, what Papolona keeps and who bought it: shown to the seller only.
     ...(mine && {
       feeCents,
-      sellerProceedsCents: offer.sellerProceedsCents ?? offer.priceCents - feeCents,
+      sellerProceedsCents: offer.sellerProceedsCents ?? priceCents - feeCents,
       buyer: offer.buyerId ? { id: offer.buyerId, name: publicName(offer.buyerName ?? '') } : null,
     }),
     series: series.toPublicSeries(offer.series),
@@ -204,8 +227,8 @@ async function mine(user, now = new Date()) {
 
 /**
  * Puts one of the user's NFTs up for sale from a starting price of `priceCents`: first as a Collectors'
- * auction for AUCTION_COLLECTOR_DAYS, then (without bids) open to all at that price. Active members only.
- * Resolves to { listing }.
+ * Dutch auction for AUCTION_COLLECTOR_DAYS, its price dropping to the floor, then (unsold) open to all at
+ * the floor. Active members only. Resolves to { listing }.
  */
 async function create(signedIn, { seriesId, priceCents }, now = new Date()) {
   const { user } = await standing.enforce(signedIn);
@@ -228,13 +251,14 @@ async function create(signedIn, { seriesId, priceCents }, now = new Date()) {
   if (priceCents < MIN_PRICE_CENTS || priceCents > MAX_PRICE_CENTS) {
     throw ApiError.badRequest('INVALID_PRICE', 'Choose a price between 100 and 10,000,000 pennies.');
   }
-  // The seller may negotiate the price, provided it is no lower than Papolona's suggested minimum for the level.
-  const suggested = series.conversionPrice(owned.length);
-  if (suggested && priceCents < suggested.amountCents) {
+  // The seller chooses where the price starts, no lower than the floor it drops to.
+  const conversion = series.conversionPrice(owned.length);
+  const { floorCents, suggestedStartCents } = dutch.pricesFor(conversion?.amountCents ?? priceCents);
+  if (priceCents < floorCents) {
     throw ApiError.badRequest(
       'BELOW_SUGGESTED_PRICE',
-      `Choose a price of at least ${formatMoney(suggested.amountCents, 'PNY')}, Papolona's suggested minimum for this level.`,
-      { suggestedResalePrice: suggested },
+      `Start the auction at ${formatMoney(floorCents, 'PNY')} or more: its price drops to that floor.`,
+      { floorPriceCents: floorCents, suggestedStartPriceCents: suggestedStartCents },
     );
   }
   try {
@@ -242,7 +266,8 @@ async function create(signedIn, { seriesId, priceCents }, now = new Date()) {
       {
         seriesId,
         sellerId: user.id,
-        priceCents,
+        priceCents: floorCents,
+        startPriceCents: priceCents,
         currency: 'PNY',
         collectorsUntil: new Date(now.getTime() + env.AUCTION_COLLECTOR_DAYS * DAY),
       },
@@ -304,6 +329,8 @@ async function bid(signedIn, id, { amountCents }, now = new Date()) {
       throw ApiError.conflict('AUCTION_ENDED', 'The Collectors’ auction for this NFT has closed.');
     case 'OWN_LISTING':
       throw ApiError.conflict('OWN_LISTING', 'This is your own listing.');
+    case 'DUTCH':
+      throw ApiError.conflict('DUTCH_AUCTION', 'This NFT is in a Dutch auction: buy it at its current price.');
     case 'ALREADY_HIGHEST':
       throw ApiError.conflict('ALREADY_HIGHEST', 'You already have the highest bid.');
     default:
@@ -316,25 +343,42 @@ async function bid(signedIn, id, { amountCents }, now = new Date()) {
 }
 
 /**
- * Buys an open listing (demo payment) once its Collectors' auction has closed without bids: the NFT moves
- * to the buyer. Not one's own. Resolves to { listing, series, payment }.
+ * Buys a listing (paid in pennies): the NFT moves to the buyer. In a Collectors' Dutch auction, a Collector
+ * buys at the price of that moment, which ends the auction; after it, anyone buys at the floor. A listing
+ * from before the Dutch auction is bought once its auction closed without bids. Not one's own. Resolves
+ * to { listing, series, payment }.
  */
-async function buy(user, id, now = new Date()) {
+async function buy(signedIn, id, now = new Date()) {
   await settleDueAuctions(now, [id]);
+  const { user } = await standing.enforce(signedIn, now);
   const offer = await findOffer(id);
   if (offer.sellerId === user.id) throw ApiError.conflict('OWN_LISTING', 'This is your own listing.');
   if (offer.status !== 'active') throw ApiError.conflict('LISTING_CLOSED', 'This NFT is no longer for sale.');
   if (offer.collectorsUntil && new Date(offer.collectorsUntil) > now) {
-    throw ApiError.conflict('IN_AUCTION', 'This NFT is in the Collectors’ auction: Collectors bid on it until it closes.');
+    if (!dutch.isDutch(offer)) {
+      throw ApiError.conflict('IN_AUCTION', 'This NFT is in the Collectors’ auction: Collectors bid on it until it closes.');
+    }
+    if (!isCollector(user)) {
+      throw ApiError.forbidden('COLLECTORS_ONLY', 'Only Collector members can buy in the Collectors’ auction.');
+    }
   }
   // Paid in pennies: 402 NOT_ENOUGH_PENNIES when short, and nothing changes hands.
-  const result = await db.market.buy(user.id, id, { feePercent: env.MARKET_FEE_PERCENT, royaltyPercent: env.FOUNDER_ROYALTY_PERCENT }, now);
+  const result = await db.market.buy(
+    user.id,
+    id,
+    {
+      feePercent: env.MARKET_FEE_PERCENT,
+      royaltyPercent: env.FOUNDER_ROYALTY_PERCENT,
+      priceOf: (listing) => dutch.currentPrice({ ...listing, status: 'active' }, now),
+    },
+    now,
+  );
   // Someone else bought it first, or the seller withdrew it: nothing was charged.
   if (!result) throw ApiError.conflict('LISTING_CLOSED', 'This NFT is no longer for sale.');
   push.notify(offer.sellerId, {
     category: 'market',
     title: 'Your NFT sold',
-    body: `${publicName(user.name)} bought it for ${formatMoney(offer.priceCents, offer.currency)}. Your share is in your pennies.`,
+    body: `${publicName(user.name)} bought it for ${formatMoney(result.listing.priceCents, offer.currency)}. Your share is in your pennies.`,
     data: { screen: 'Listing', params: { id } },
   });
   return {

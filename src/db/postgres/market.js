@@ -1,4 +1,4 @@
-const { and, asc, count, desc, eq, inArray, isNull, lt, lte, max, or } = require('drizzle-orm');
+const { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, lte, max, or } = require('drizzle-orm');
 const { alias } = require('drizzle-orm/pg-core');
 const { db } = require('./connection');
 const { nftBids: Bid, nftListings: L, nftSeries: S, payments: P, stoneOrders: O, users: U } = require('./schema');
@@ -12,6 +12,7 @@ const toListing = (row) =>
     seriesId: row.seriesId,
     sellerId: row.sellerId,
     priceCents: row.priceCents,
+    startPriceCents: row.startPriceCents ?? null,
     currency: row.currency,
     status: row.status,
     collectorsUntil: row.collectorsUntil ?? null,
@@ -129,6 +130,8 @@ const market = {
         .where(and(eq(L.id, listingId), eq(L.status, 'active')))
         .for('update');
       if (!row) return { error: 'CLOSED' };
+      // A Dutch auction is bought at its current price, not bid on.
+      if (row.startPriceCents != null) return { error: 'DUTCH' };
       if (!row.collectorsUntil || row.collectorsUntil <= now) return { error: 'ENDED' };
       if (row.sellerId === bidderId) return { error: 'OWN_LISTING' };
       const top = await highestBid(tx, listingId);
@@ -275,12 +278,12 @@ const market = {
    * Opens a listing and places the NFT on the collective artwork if it isn't there yet: selling it makes it
    * public. Throws DuplicateError when the series is already listed.
    */
-  async create({ seriesId, sellerId, priceCents, currency, collectorsUntil = null }, now = new Date()) {
+  async create({ seriesId, sellerId, priceCents, startPriceCents = null, currency, collectorsUntil = null }, now = new Date()) {
     const [row] = await translateDuplicate(() =>
       db().transaction(async (tx) => {
         const inserted = await tx
           .insert(L)
-          .values({ seriesId, sellerId, priceCents, currency, collectorsUntil, status: 'active' })
+          .values({ seriesId, sellerId, priceCents, startPriceCents, currency, collectorsUntil, status: 'active', createdAt: now })
           .returning();
         await tx
           .update(S)
@@ -316,20 +319,22 @@ const market = {
 
   /**
    * Sells an open listing to the buyer, all in one transaction: records the buyer's payment, closes the
-   * listing with the fee split and moves the NFT to the buyer. Only once any Collectors' auction has
-   * ended without bids. Resolves to { listing, payment, series }, or null when the listing is no longer
-   * open (sold to someone else first, withdrawn, still in its auction, or won by a bidder).
+   * listing with the fee split and moves the NFT to the buyer. A Dutch auction sells at `priceOf(listing)`,
+   * its price at that moment, during its auction too; a listing from before only once its auction ended
+   * without bids. Resolves to { listing, payment, series }, or null when the listing is no longer open
+   * (sold to someone else first, withdrawn, still in its auction, or won by a bidder).
    */
-  async buy(buyerId, id, { feePercent, royaltyPercent = 0 }, now = new Date()) {
+  async buy(buyerId, id, { feePercent, royaltyPercent = 0, priceOf = (l) => l.priceCents }, now = new Date()) {
     return db().transaction(async (tx) => {
       const [row] = await tx
         .select()
         .from(L)
-        .where(and(eq(L.id, id), eq(L.status, 'active'), openToAll(now)))
+        .where(and(eq(L.id, id), eq(L.status, 'active'), or(openToAll(now), isNotNull(L.startPriceCents))))
         .for('update');
       if (!row) return null;
       if (await highestBid(tx, id)) return null;
-      const feeCents = Math.round((row.priceCents * feePercent) / 100);
+      const price = priceOf(row);
+      const feeCents = Math.round((price * feePercent) / 100);
       const [paid] = await tx
         .insert(P)
         .values({
@@ -337,14 +342,14 @@ const market = {
           purpose: 'nft_purchase',
           status: 'succeeded',
           createdAt: now,
-          ...pennyPayment(row.priceCents),
+          ...pennyPayment(price),
         })
         .returning();
       // Paid in pennies (short of them, this throws and nothing changes hands); the seller gets their share.
-      await spendIn(tx, buyerId, row.priceCents, 'nft_purchase', id, now);
+      await spendIn(tx, buyerId, price, 'nft_purchase', id, now);
       const [sold] = await tx.select().from(S).where(eq(S.id, row.seriesId));
-      const royaltyCents = await royaltyIn(tx, sold, row.priceCents, row.sellerId, royaltyPercent, id, now);
-      const proceedsCents = Math.max(0, row.priceCents - feeCents - royaltyCents);
+      const royaltyCents = await royaltyIn(tx, sold, price, row.sellerId, royaltyPercent, id, now);
+      const proceedsCents = Math.max(0, price - feeCents - royaltyCents);
       if (proceedsCents > 0) {
         await creditIn(tx, row.sellerId, proceedsCents, 'nft_sale', id, now);
       }
@@ -352,6 +357,8 @@ const market = {
         .update(L)
         .set({
           status: 'sold',
+          // What the buyer paid.
+          priceCents: price,
           buyerId,
           salePaymentId: paid.id,
           feeCents,

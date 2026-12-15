@@ -113,7 +113,7 @@ describe('offers from a member’s gallery', () => {
     // Put up for sale: its offers are cancelled, and offers are refused while it is listed.
     await offer(grace, { seriesId, amount: 10000 });
     await makeActive(ada);
-    await api().post('/api/v1/market/listings').set(bearer(ada.token)).send({ seriesId, priceCents: 12000 });
+    await api().post('/api/v1/market/listings').set(bearer(ada.token)).send({ seriesId, priceCents: 36000 });
     expect(await wallet(grace)).toBe(31000);
     expect((await offers(grace)).sent[0].status).toBe('cancelled');
     expect((await offer(grace, { seriesId, amount: 10000 })).body.error.code).toBe('LISTED_FOR_SALE');

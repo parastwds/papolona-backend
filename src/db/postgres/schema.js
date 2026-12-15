@@ -520,8 +520,12 @@ const nftListings = pgTable(
     id: id(),
     seriesId: uuid('series_id').notNull().references(() => nftSeries.id, { onDelete: 'cascade' }),
     sellerId: uuid('seller_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-    // The starting price; once sold, what the buyer paid (the winning bid, after an auction).
+    // A Dutch auction's floor (its price once the auction ends); once sold, what the buyer paid. For a
+    // listing from before the Dutch auction, its starting price (the winning bid once sold).
     priceCents: integer('price_cents').notNull(),
+    // Where a Dutch auction's price starts, dropping to priceCents (see market/dutch.js); null for the
+    // ascending auctions from before.
+    startPriceCents: integer('start_price_cents'),
     collectorsUntil: at('collectors_until'),
     currency: text('currency').notNull(),
     status: text('status').notNull().default('active'),

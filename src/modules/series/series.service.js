@@ -5,6 +5,7 @@ const { DuplicateError } = require('../../db/errors');
 const ApiError = require('../../utils/ApiError');
 const standing = require('../membership/standing');
 const { isCreativeInvestor } = require('../membership/creativeInvestor');
+const dutch = require('../market/dutch');
 
 /**
  * Series: after probation, a member may choose a run of 1, 2, 3, 6, 12 or 24 readings (Explorers: 1, 2 and
@@ -95,10 +96,13 @@ function shuffledTiles(length) {
 }
 
 // collectorsUntil: when its Collectors' auction closes (null for listings from before auctions).
+// Its price now: a Dutch auction's drops (see market/dutch.js), and where it starts and ends.
 const toPublicListing = (l) =>
   l && {
     id: l.id,
-    priceCents: l.priceCents,
+    priceCents: dutch.currentPrice(l),
+    startPriceCents: l.startPriceCents ?? null,
+    floorPriceCents: dutch.isDutch(l) ? l.priceCents : null,
     currency: l.currency,
     createdAt: l.createdAt,
     collectorsUntil: l.collectorsUntil ?? null,
@@ -177,6 +181,12 @@ const toPublicSeries = (series, badges = [], listing = null, lastSale = null) =>
     conversionPrice: conversionPrice(series.length),
     // Papolona's recommended minimum resale price for the level (the seller may ask more, never less).
     suggestedResalePrice: conversionPrice(series.length),
+    // A Dutch auction for it: the suggested starting price, and the floor its price drops to.
+    auctionPrices: conversionPrice(series.length) && {
+      suggestedStartCents: dutch.pricesFor(conversionPrice(series.length).amountCents).suggestedStartCents,
+      floorCents: dutch.pricesFor(conversionPrice(series.length).amountCents).floorCents,
+      currency: PENNIES,
+    },
     // Bought on the marketplace rather than made by its owner.
     acquired: Boolean(series.creatorId && series.creatorId !== series.userId),
     listing: toPublicListing(listing),

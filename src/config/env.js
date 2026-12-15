@@ -137,10 +137,16 @@ const schema = z.object({
   CONTEST_ATTEMPTS: z.coerce.number().int().positive().default(2),
   // Papolona's share of each marketplace sale, in percent; the seller gets the rest.
   MARKET_FEE_PERCENT: z.coerce.number().int().min(0).max(100).default(50),
-  // A new listing is first an auction for Collectors, for this many days; the highest bid wins. With no
-  // bids by then it opens to everyone at its starting price.
-  AUCTION_COLLECTOR_DAYS: z.coerce.number().positive().default(30),
-  // Each bid must beat the highest so far by at least this percent of it (and at least $1).
+  // A new listing is first a Dutch auction for Collectors, for this many days (see market/dutch.js): from
+  // the seller's starting price (AUCTION_START_MULTIPLE times the conversion price suggested), the price
+  // drops every AUCTION_STEP_MINUTES down to AUCTION_FLOOR_MULTIPLE times the conversion price; the first
+  // Collector to buy pays the price then. With no buyer by then it stays for sale to all at the floor.
+  AUCTION_COLLECTOR_DAYS: z.coerce.number().positive().default(7),
+  AUCTION_STEP_MINUTES: z.coerce.number().positive().default(10),
+  AUCTION_START_MULTIPLE: z.coerce.number().positive().default(4),
+  AUCTION_FLOOR_MULTIPLE: z.coerce.number().positive().default(2),
+  // Listings from before the Dutch auction were ascending: each bid had to beat the highest so far by at
+  // least this percent of it (and at least 100 pennies).
   AUCTION_MIN_INCREMENT_PERCENT: z.coerce.number().min(0).max(100).default(5),
   // Adoption: a completed emblem series its maker has not converted is protected for this many days; then
   // Collectors see its emblems and may adopt it for its conversion fee, after giving ADOPTION_NOTICE_HOURS'

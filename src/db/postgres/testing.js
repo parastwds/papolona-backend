@@ -65,6 +65,14 @@ module.exports = {
   },
 
   /** Ends a listing's Collectors' auction now, as if its days had passed. */
+  /** Moves a listing (and its auction's end) `minutes` into the past, as if listed that long ago. */
+  async backdateListing(listingId, minutes) {
+    assertTest();
+    await db().execute(
+      sql`update nft_listings set created_at = created_at - make_interval(mins => ${minutes}), collectors_until = collectors_until - make_interval(mins => ${minutes}) where id = ${listingId}`,
+    );
+  },
+
   async endAuction(listingId) {
     assertTest();
     await db().execute(sql`update nft_listings set collectors_until = now() - interval '1 second' where id = ${listingId}`);
