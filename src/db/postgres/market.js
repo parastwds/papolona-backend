@@ -167,6 +167,16 @@ const market = {
     return rows.map(toListing);
   },
 
+  /** Parks the Dutch auctions that ended by `now` without a buyer. Resolves to the listings parked. */
+  async parkEnded(now = new Date()) {
+    const rows = await db()
+      .update(L)
+      .set({ status: 'parked', updatedAt: now })
+      .where(and(eq(L.status, 'active'), isNotNull(L.startPriceCents), lte(L.collectorsUntil, now)))
+      .returning();
+    return rows.map(toListing);
+  },
+
   /** Auctions that ended by `now` with at least one bid, still to be settled: [{ id, winnerId }]. */
   async dueAuctions(now = new Date()) {
     const rows = await db()
@@ -349,7 +359,14 @@ const market = {
       const [row] = await tx
         .select()
         .from(L)
-        .where(and(eq(L.id, id), eq(L.status, 'active'), or(openToAll(now), isNotNull(L.startPriceCents))))
+        .where(
+          and(
+            eq(L.id, id),
+            eq(L.status, 'active'),
+            // A Dutch auction sells only while it runs (then it is parked); a listing from before, once open.
+            or(and(isNull(L.startPriceCents), openToAll(now)), and(isNotNull(L.startPriceCents), gt(L.collectorsUntil, now))),
+          ),
+        )
         .for('update');
       if (!row) return null;
       if (await highestBid(tx, id)) return null;

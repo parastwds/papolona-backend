@@ -20,8 +20,9 @@ const dutch = require('./dutch');
  *   AUCTION_START_MULTIPLE times the conversion price suggested) and drops every AUCTION_STEP_MINUTES to
  *   the floor (AUCTION_FLOOR_MULTIPLE times the conversion price). The first Collector to buy pays the
  *   price at that moment, and the auction ends. See dutch.js.
- * - Open to all: with no buyer by then, anyone signed in can buy it at the floor, apprentices and members
- *   who are not active included.
+ * - Parked: with no buyer by then, the listing ends ('parked') and the NFT stays its owner's, unconverted
+ *   rights untouched: members can make offers on it from the owner's profile, and the owner can list it
+ *   again.
  * Everything is in Papolona pennies, paid at once. Papolona keeps MARKET_FEE_PERCENT of each sale and the
  * seller's share goes into their wallet. The seller can withdraw a listing at any time.
  * Listings from before the Dutch auction were ascending auctions (bids that each beat the highest, the
@@ -167,6 +168,15 @@ async function announceSale(listing, winnerId) {
  * Resolves to the number settled.
  */
 async function settleDueAuctions(now = new Date(), ids = null) {
+  // Dutch auctions that ended without a buyer are parked; their sellers are told.
+  for (const parked of await db.market.parkEnded(now)) {
+    push.notify(parked.sellerId, {
+      category: 'market',
+      title: 'Your NFT is parked',
+      body: 'No Collector bought it during its auction. It stays yours: members can make offers, or you can list it again.',
+      data: { screen: 'SeriesDetail', params: { seriesId: parked.seriesId } },
+    });
+  }
   const due = (await db.market.dueAuctions(now)).filter((d) => !ids || ids.includes(d.id));
   let settled = 0;
   for (const { id } of due) {

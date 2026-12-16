@@ -26,7 +26,7 @@ async function main() {
   const progress = await completeApprenticeship(user.id, { model: 'complete-apprenticeship-script' });
   console.log(
     `${user.name}: ${progress.singlesDone}/${progress.singlesRequired} Singles, ` +
-      `${progress.twinsDone}/${progress.twinsRequired} Twins, stage: ${progress.stage}.`,
+      `${progress.twinsDone}/${progress.twinsRequired} Twins, Level 1: ${progress.level1Done}, stage: ${progress.stage}.`,
   );
 }
 

@@ -79,7 +79,7 @@ async function settle(signedIn, now = new Date()) {
     push.notify(user.id, {
       category: 'membership',
       title: 'Papolona bought you an NFT',
-      body: `You had not bought a member's NFT this month, so one was bought for you at its starting price, ${price}. It is in your Gallery.`,
+      body: `You had not bought a member's NFT in the last two months, so one was bought for you at its starting price, ${price}. It is in your Gallery.`,
       data: { screen: 'SeriesDetail', params: { seriesId: pick.seriesId } },
     });
     push.notify(pick.sellerId, {
@@ -105,7 +105,7 @@ async function settle(signedIn, now = new Date()) {
   push.notify(user.id, {
     category: 'membership',
     title: 'Your Collector membership has ended',
-    body: `Your pennies could not cover this month's NFT. ${forfeitedCents ? `Your ${formatPennies(forfeitedCents)} went to Papolona as a donation, and you` : 'You'} are an Explorer now.`,
+    body: `Your pennies could not cover this period's NFT. ${forfeitedCents ? `Your ${formatPennies(forfeitedCents)} went to Papolona as a donation, and you` : 'You'} are an Explorer now.`,
     data: { screen: 'Membership' },
   });
   await mail(user, 'Your Collector membership has ended', [
@@ -157,7 +157,7 @@ async function remindDue(now = new Date()) {
     const short = needed !== null && user.walletCents < needed;
     push.notify(user.id, {
       category: 'membership',
-      title: short ? 'Top up: your pennies are getting low' : "Buy this month's NFT",
+      title: short ? 'Top up: your pennies are getting low' : "Buy this period's NFT",
       body: short
         ? `Buy a member's NFT by ${formatDay(dueBy)}, or one is bought for you. Your pennies can't cover one now: top up to ${formatPennies(needed)}.`
         : `Buy a member's NFT by ${formatDay(dueBy)}, or Papolona buys one for you at its auction starting price.`,
@@ -166,7 +166,7 @@ async function remindDue(now = new Date()) {
     try {
       await sendMail({
         to: user.email,
-        subject: short ? 'Top up your pennies to keep Collector' : "Buy this month's NFT",
+        subject: short ? 'Top up your pennies to keep Collector' : "Buy this period's NFT",
         text: [
           `Hello ${user.name || 'there'},`,
           '',

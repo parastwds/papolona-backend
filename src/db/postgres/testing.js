@@ -174,9 +174,13 @@ module.exports = {
     await this.addCompletedSeries(userId, 2, env.APPRENTICE_TWINS);
   },
 
-  /** Completes the user's apprenticeship: its Singles and Twins (the questionnaire comes from sign-up in tests). */
+  /**
+   * Completes the user's apprenticeship: its Singles and Twins, then a Level 1 series (the questionnaire
+   * comes from sign-up in tests).
+   */
   async completeApprenticeship(userId) {
     await this.completePractice(userId);
+    await this.addCompletedSeries(userId, 3, 1);
   },
 
   /** Moves all the user's clue draws back in time by `ms`, as if they had been drawn earlier. */

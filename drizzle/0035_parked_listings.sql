@@ -1,0 +1,2 @@
+ALTER TABLE "nft_listings" DROP CONSTRAINT "nft_listings_status_check";--> statement-breakpoint
+ALTER TABLE "nft_listings" ADD CONSTRAINT "nft_listings_status_check" CHECK ("nft_listings"."status" in ('active', 'sold', 'cancelled', 'parked'));

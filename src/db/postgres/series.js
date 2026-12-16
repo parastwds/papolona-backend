@@ -260,7 +260,7 @@ Object.assign(series, {
    * `choice` is 'mint' or 'mint_poc'. Resolves to { series, payment }, or null when the series is not the
    * user's, not completed, or already converted (so a double tap pays once).
    */
-  async convert(userId, id, choice, { price, membershipFee = 0, confirmCreator = false }, now = new Date()) {
+  async convert(userId, id, choice, { price, membershipFee = 0, confirmCreator = false, refCode = null }, now = new Date()) {
     return db().transaction(async (tx) => {
       const [row] = await tx
         .select()
@@ -291,7 +291,15 @@ Object.assign(series, {
       }
       const [updated] = await tx
         .update(S)
-        .set({ convertedAt: now, conversionPaymentId: paid.id, mintChoice: choice, mintChoiceAt: now, updatedAt: now })
+        .set({
+          convertedAt: now,
+          conversionPaymentId: paid.id,
+          mintChoice: choice,
+          mintChoiceAt: now,
+          updatedAt: now,
+          // A series made during the apprenticeship takes its owner's membership code as it becomes an NFT.
+          ...(refCode && { refCode }),
+        })
         .where(eq(S.id, id))
         .returning();
       return { series: toSeries(updated), payment: paid };

@@ -69,7 +69,8 @@ const schema = z.object({
   // There is no limit on readings, but each clue must be interpreted before the next is drawn.
   // The apprenticeship (probation): APPRENTICE_SINGLES Single series completed (each reading passed by the
   // judge), then APPRENTICE_TWINS Twin series, ideally within APPRENTICE_DAYS of sign-up (a target: past it
-  // the app flags them, nothing resets). Then the questionnaire, after which they choose a membership.
+  // the app flags them, nothing resets). Then the questionnaire and one Level 1 series, after which they
+  // choose a membership.
   APPRENTICE_SINGLES: z.coerce.number().int().nonnegative().default(10),
   APPRENTICE_TWINS: z.coerce.number().int().nonnegative().default(10),
   APPRENTICE_DAYS: z.coerce.number().int().positive().default(28),
@@ -93,11 +94,14 @@ const schema = z.object({
   RETREAT_DAYS: z.coerce.number().int().positive().default(3),
   RETREAT_PRICE_FROM_CENTS: z.coerce.number().int().positive().default(60000),
   RETREAT_PRICE_TO_CENTS: z.coerce.number().int().positive().default(150000),
-  // The membership chosen at graduation, per month, in MEMBERSHIP_CURRENCY (provisional prices). Explorer
-  // is free after graduation; Collector is free to join (its obligations are in membership.service).
-  // Demo payments charge the first month.
+  // The membership chosen at graduation, per month, in MEMBERSHIP_CURRENCY (provisional prices). All three
+  // are free: Creators and Collectors keep a minimum balance instead (CREATOR_MIN_WALLET_CENTS,
+  // COLLECTOR_MIN_WALLET_CENTS), and have terms (see membership/standing.js).
   MEMBERSHIP_EXPLORER_CENTS: z.coerce.number().int().nonnegative().default(0),
-  MEMBERSHIP_CREATOR_CENTS: z.coerce.number().int().nonnegative().default(2500),
+  MEMBERSHIP_CREATOR_CENTS: z.coerce.number().int().nonnegative().default(0),
+  // A Creator (provisional or full, not a Creative Investor) keeps at least this many pennies: joining
+  // needs it, and no spend may take them below it.
+  CREATOR_MIN_WALLET_CENTS: z.coerce.number().int().nonnegative().default(2500),
   MEMBERSHIP_COLLECTOR_CENTS: z.coerce.number().int().nonnegative().default(0),
   MEMBERSHIP_CURRENCY: z.string().length(3).default('EUR'),
   // Papolona pennies (see pennies.service): 1 penny = 1 cent, so the *_CENTS prices above and the
@@ -126,7 +130,7 @@ const schema = z.object({
   // least COLLECTOR_MIN_WALLET_CENTS pennies (no spend may take them below it; joining needs it). Missing
   // the month means an NFT bought for them at its starting price, or (when their pennies can't cover one)
   // their pennies donated to Papolona and the membership lost (see membership/collectorTerms.js).
-  COLLECTOR_PERIOD_DAYS: z.coerce.number().int().positive().default(30),
+  COLLECTOR_PERIOD_DAYS: z.coerce.number().int().positive().default(60),
   // A Collector is reminded this many days before their deadline (see membership/collectorTerms.js).
   COLLECTOR_REMINDER_DAYS: z.coerce.number().positive().default(3),
   COLLECTOR_MIN_WALLET_CENTS: z.coerce.number().int().nonnegative().default(100000),

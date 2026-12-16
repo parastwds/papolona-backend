@@ -27,14 +27,16 @@ const notEnough = (needed, balance) =>
     balance,
   });
 
-// A Collector (not a Creative Investor) keeps at least COLLECTOR_MIN_WALLET_CENTS: a spend that would take
-// them below it is refused.
-const collectorMinimum = (needed, balance) =>
+// The least a member keeps in their wallet: a Collector COLLECTOR_MIN_WALLET_CENTS, a Creator
+// CREATOR_MIN_WALLET_CENTS (not Creative Investors, nor other members). A spend below it is refused.
+const minimumFor = (type) =>
+  type === 'collector' ? env.COLLECTOR_MIN_WALLET_CENTS : type === 'creator' ? env.CREATOR_MIN_WALLET_CENTS : 0;
+const belowMinimum = (type, minimum, needed, balance) =>
   new ApiError(
     402,
-    'COLLECTOR_MINIMUM',
-    `As a Collector you keep at least ${env.COLLECTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies. Top up to ${needed.toLocaleString('en-US')} pennies to do this.`,
-    { needed, balance, minimum: env.COLLECTOR_MIN_WALLET_CENTS },
+    'MINIMUM_BALANCE',
+    `As a ${type === 'collector' ? 'Collector' : 'Creator'} you keep at least ${minimum.toLocaleString('en-US')} pennies. Top up to ${needed.toLocaleString('en-US')} pennies to do this.`,
+    { needed, balance, minimum },
   );
 
 /**
@@ -44,14 +46,15 @@ const collectorMinimum = (needed, balance) =>
 async function spendIn(tx, userId, amount, reason, refId = null, now = new Date()) {
   if (!Number.isInteger(amount) || amount <= 0) throw new Error(`Invalid penny amount: ${amount}`);
   // A forfeit is taken from them by their terms, after they have stopped being a Collector.
-  if (env.COLLECTOR_MIN_WALLET_CENTS > 0 && reason !== 'collector_forfeit') {
+  if (reason !== 'collector_forfeit') {
     const [u] = await tx
       .select({ status: U.status, type: U.membershipType, ci: U.creativeInvestorUntil, balance: U.walletCents })
       .from(U)
       .where(eq(U.id, userId));
-    const collector = u && u.status === 'member' && u.type === 'collector' && !(u.ci && new Date(u.ci) > now);
-    if (collector && u.balance >= amount && u.balance - amount < env.COLLECTOR_MIN_WALLET_CENTS) {
-      throw collectorMinimum(amount + env.COLLECTOR_MIN_WALLET_CENTS, u.balance);
+    const member = u && u.status === 'member' && !(u.ci && new Date(u.ci) > now);
+    const minimum = member ? minimumFor(u.type) : 0;
+    if (minimum > 0 && u.balance >= amount && u.balance - amount < minimum) {
+      throw belowMinimum(u.type, minimum, amount + minimum, u.balance);
     }
   }
   const [row] = await tx

@@ -7,8 +7,8 @@ const { publicName } = require('../artwork/artwork.service');
 const push = require('../push/push.service');
 
 /**
- * Creator galleries: a full Creator uploads their own artwork and offers it as a numbered edition (1 to
- * 100 copies, priced in pennies). Anyone signed in can buy the next edition of a published artwork from
+ * Creator galleries: a full Creator uploads their own artwork and offers it as a numbered edition of
+ * EDITION_SIZE (10) copies, priced in pennies. Anyone signed in can buy the next edition of a published artwork from
  * the Creator's profile; the Creator gets the pennies less Papolona's MARKET_FEE_PERCENT. A Creator can
  * withdraw an artwork: no more editions sell, and those sold stay with their buyers.
  */
@@ -71,18 +71,21 @@ async function uploadImage(signedIn, file) {
   return { image: await storage.saveArtwork(file.buffer, user.id) };
 }
 
+// Every edition is 10 numbered copies, as the client set it.
+const EDITION_SIZE = 10;
+
 /**
- * Offers an uploaded image as an edition: { title, description, editionSize, priceCents, image:
- * { publicId, width, height } }. Resolves to { artwork }.
+ * Offers an uploaded image as an edition of EDITION_SIZE copies: { title, description, priceCents, image:
+ * { publicId, width, height } } (an editionSize from older apps must be EDITION_SIZE). Resolves to { artwork }.
  */
-async function create(signedIn, { title, description = '', editionSize = 10, priceCents, image }) {
+async function create(signedIn, { title, description = '', editionSize = EDITION_SIZE, priceCents, image }) {
   const user = await requireFullCreator(signedIn);
   // Only the Creator's own uploads: the folder is theirs.
   if (!image?.publicId?.startsWith(`${storage.artFolder(user.id)}/`)) {
     throw ApiError.badRequest('INVALID_IMAGE', 'Upload the artwork’s image first.');
   }
-  if (!Number.isInteger(editionSize) || editionSize < 1 || editionSize > 100) {
-    throw ApiError.badRequest('INVALID_EDITION', 'An edition is 1 to 100 copies.');
+  if (editionSize !== EDITION_SIZE) {
+    throw ApiError.badRequest('INVALID_EDITION', `An edition is ${EDITION_SIZE} copies.`);
   }
   if (!Number.isInteger(priceCents) || priceCents < MIN_PRICE || priceCents > MAX_PRICE) {
     throw ApiError.badRequest('INVALID_PRICE', 'Choose a price between 100 and 10,000,000 pennies.');

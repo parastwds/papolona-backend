@@ -512,7 +512,8 @@ const stoneOrders = pgTable(
   ],
 );
 
-const LISTING_STATUSES = ['active', 'sold', 'cancelled'];
+// parked: a Dutch auction that ended without a buyer; the NFT stays its owner's, open to offers.
+const LISTING_STATUSES = ['active', 'sold', 'cancelled', 'parked'];
 
 // The marketplace: an active member offers one of their NFTs at a price. A sale moves the NFT to the
 // buyer; the seller gets their share and Papolona keeps fee_cents. A listing opens as an auction for

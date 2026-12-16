@@ -305,8 +305,9 @@ const create = (user, option, now) =>
     deadlineAt: new Date(now.getTime() + windowMs()),
   });
 
-// The series the apprenticeship is made of, in order: its Singles, then its Twins.
-const APPRENTICE_LENGTHS = { single: 1, twin: 2 };
+// The series the apprenticeship is made of, in order: its Singles, its Twins, then (after the
+// questionnaire) one Level 1.
+const APPRENTICE_LENGTHS = { single: 1, twin: 2, level1: 3 };
 const DAY = 24 * HOUR;
 
 /**
@@ -314,13 +315,14 @@ const DAY = 24 * HOUR;
  * - 'single', then 'twin': APPRENTICE_SINGLES Single series completed, then APPRENTICE_TWINS Twins, ideally
  *   within APPRENTICE_DAYS of sign-up (a target: past it practiceLate is true, nothing resets).
  * - 'questionnaire': the opening questionnaire, answered now rather than at sign-up (no clues until then).
+ * - 'level1': one Level 1 series (three readings) completed, every reading approved.
  * - 'complete': they choose a membership (the graduation email goes out as they join). A Creator then
- *   starts provisional, and their first Level 1 converted into an NFT makes them a full Creator.
- * Each clue an apprentice draws goes into their open Single or Twin, or starts the next (see
+ *   starts provisional, and converting a Level 1 into an NFT makes them a full Creator.
+ * Each clue an apprentice draws goes into their open Single, Twin or Level 1, or starts the next (see
  * seriesForNewDraw). A reading that fails, or runs out of time, fails its series, which then starts over; a
  * contest that passes the reading restores it. Resolves to { stage, singlesDone, singlesRequired, twinsDone,
- * twinsRequired, practiceDays, practiceEndsAt, practiceLate, questionnaireDone, current, complete }, where
- * current is the Single or Twin in progress ({ id, length, label, readingsDone }) or null.
+ * twinsRequired, practiceDays, practiceEndsAt, practiceLate, questionnaireDone, level1Done, current,
+ * complete }, where current is the series in progress ({ id, length, label, readingsDone }) or null.
  */
 async function apprenticeship(user, now = new Date()) {
   const isMember = user.status === 'member';
@@ -334,12 +336,14 @@ async function apprenticeship(user, now = new Date()) {
   const twinsDone = Math.min(done[2] ?? 0, twinsRequired);
   const practiceDone = singlesDone >= singlesRequired && twinsDone >= twinsRequired;
   const questionnaireDone = Boolean(user.questionnaireSubmission);
+  const level1Done = (done[3] ?? 0) >= 1;
   const practiceEndsAt = new Date(new Date(user.createdAt ?? now).getTime() + env.APPRENTICE_DAYS * DAY);
   let stage = 'complete';
   if (!isMember) {
     if (singlesDone < singlesRequired) stage = 'single';
     else if (twinsDone < twinsRequired) stage = 'twin';
     else if (!questionnaireDone) stage = 'questionnaire';
+    else if (!level1Done) stage = 'level1';
   }
   const current =
     active && Object.values(APPRENTICE_LENGTHS).includes(active.length)
@@ -355,6 +359,7 @@ async function apprenticeship(user, now = new Date()) {
     practiceEndsAt,
     practiceLate: !isMember && !practiceDone && now > practiceEndsAt,
     questionnaireDone,
+    level1Done,
     current,
     complete: stage === 'complete',
   };
@@ -500,8 +505,8 @@ async function convertible(signedIn, id) {
 /**
  * Converts a completed emblem series into an NFT for its conversion price in pennies, with or without
  * joining the POC ecosystem. Keeps the member active (see membership). A provisional Creator's first
- * Level 1 conversion also makes them a full Creator, paying their first month (MEMBERSHIP_CREATOR_CENTS
- * pennies) with it. 402 NOT_ENOUGH_PENNIES when short. Resolves to { series, payment, creatorConfirmed }.
+ * Level 1 conversion also makes them a full Creator (paying MEMBERSHIP_CREATOR_CENTS with it, free now). A
+ * series made during the apprenticeship (AP) takes the member's code as it converts. 402 NOT_ENOUGH_PENNIES when short. Resolves to { series, payment, creatorConfirmed }.
  */
 async function convert(signedIn, id, { poc = false } = {}, now = new Date()) {
   const series = await convertible(signedIn, id);
@@ -516,6 +521,9 @@ async function convert(signedIn, id, { poc = false } = {}, now = new Date()) {
       price: conversionPrice(series.length).amountCents,
       confirmCreator,
       membershipFee: confirmCreator ? env.MEMBERSHIP_CREATOR_CENTS : 0,
+      // AP marks a series made during the apprenticeship; as an NFT it carries the member's own code
+      // (EX, CR, CO or CI), the codes the marketplace shows.
+      refCode: series.refCode === 'AP' ? refCodeFor(user) : null,
     },
     now,
   );

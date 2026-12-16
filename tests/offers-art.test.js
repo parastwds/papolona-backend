@@ -140,11 +140,12 @@ describe('Creator galleries: art sold as editions', () => {
     expect((await create(ada, { title: 'Prism', priceCents: 5000, image: { publicId: 'papolona/art/someone/x' } })).body.error.code).toBe(
       'INVALID_IMAGE',
     );
-    expect((await create(ada, { title: 'Prism', priceCents: 5000, editionSize: 101, image })).body.error.code).toBe('INVALID_EDITION');
-    const made = await create(ada, { title: 'Prism', description: 'Oil on canvas.', priceCents: 5000, editionSize: 2, image });
+    // Every edition is 10 copies.
+    expect((await create(ada, { title: 'Prism', priceCents: 5000, editionSize: 2, image })).body.error.code).toBe('INVALID_EDITION');
+    const made = await create(ada, { title: 'Prism', description: 'Oil on canvas.', priceCents: 5000, image });
     expect(made.status).toBe(201);
     const artwork = made.body.data.artwork;
-    expect(artwork).toMatchObject({ title: 'Prism', editionSize: 2, editionsLeft: 2, priceCents: 5000, mine: true, currency: 'PNY' });
+    expect(artwork).toMatchObject({ title: 'Prism', editionSize: 10, editionsLeft: 10, priceCents: 5000, mine: true, currency: 'PNY' });
 
     // On Ada's profile for anyone, without asking to see it.
     const grace = await person('Grace Hopper');
@@ -154,16 +155,16 @@ describe('Creator galleries: art sold as editions', () => {
     const buy = (p) => api().post(`/api/v1/art/${artwork.id}/buy`).set(bearer(p.token));
     expect((await buy(ada)).body.error.code).toBe('OWN_ARTWORK');
     expect((await buy(grace)).status).toBe(402);
-    await givePennies(grace.id, 10000);
+    await givePennies(grace.id, 50000);
     const adaBefore = await wallet(ada);
     const first = await buy(grace);
     expect(first.status).toBe(201);
-    expect(first.body.data).toMatchObject({ edition: { number: 1 }, artwork: { editionsLeft: 1, myEditions: [1] } });
+    expect(first.body.data).toMatchObject({ edition: { number: 1 }, artwork: { editionsLeft: 9, myEditions: [1] } });
     expect(await wallet(ada)).toBe(adaBefore + 5000 * (1 - env.MARKET_FEE_PERCENT / 100));
-    expect((await buy(grace)).body.data.edition.number).toBe(2);
+    for (let n = 2; n <= 10; n += 1) expect((await buy(grace)).body.data.edition.number).toBe(n);
     expect((await buy(grace)).body.error.code).toBe('SOLD_OUT');
     const mine = (await api().get('/api/v1/art/mine').set(bearer(grace.token))).body.data;
-    expect(mine.editions.map((e) => e.number).sort()).toEqual([1, 2]);
+    expect(mine.editions).toHaveLength(10);
 
     // Withdrawn: no more editions, and gone from the profile.
     const other = (await create(ada, { title: 'Second', priceCents: 1000, image })).body.data.artwork;

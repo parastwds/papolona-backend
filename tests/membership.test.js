@@ -124,7 +124,7 @@ describe('membership', () => {
     expect(chosen.body.data.payment).toBeNull();
     expect((await choose(token, 'creator')).body.error.code).toBe('SAME_MEMBERSHIP');
     // A full Creator (their first Level 1 conversion, see market tests) who leaves and comes back is full at
-    // once, and pays the first month in pennies.
+    // once. Creator has no monthly price.
     await db.testing.confirmCreator(userId);
     await givePennies(userId, 5000);
     // Explorer is free after graduation, and limited: singles, twins and Level 1, no profit.
@@ -133,16 +133,16 @@ describe('membership', () => {
       payment: null,
       membership: { membershipType: 'explorer', allowedSeriesLengths: [1, 2, 3], canProfit: false },
     });
-    // Switching back to Creator, once a full Creator: charged in pennies, every level at once.
+    // Switching back to Creator, once a full Creator: nothing charged, every level at once.
     const back = await choose(token, 'creator');
-    expect(back.body.data.payment).toMatchObject({ amountCents: env.MEMBERSHIP_CREATOR_CENTS, currency: 'PNY' });
+    expect(back.body.data.payment).toBeNull();
     expect(back.body.data.membership).toMatchObject({
       creatorStage: 'full',
       allowedSeriesLengths: [1, 2, 3, 6, 12, 24],
       canProfit: true,
-      wallet: { balanceCents: 1000 - env.MEMBERSHIP_CREATOR_CENTS + 5000 },
+      wallet: { balanceCents: 1000 + 5000 },
     });
-    expect(await db.payments.list(userId)).toHaveLength(1);
+    expect(await db.payments.list(userId)).toHaveLength(0);
   });
 
   test('the old checkout route joins too, with a membership', async () => {
@@ -311,6 +311,29 @@ describe('standing: Creators and Collectors keep their membership by meeting its
     });
   });
 
+  test('Creator is free but keeps a minimum balance: joining needs it, and spends stay above it', async () => {
+    env.CREATOR_MIN_WALLET_CENTS = 2500;
+    try {
+      const member = await signedIn({ graduated: true });
+      // A new user's 1,000 pennies are not enough.
+      const short = await join(member.token, { type: 'creator' });
+      expect(short.status).toBe(402);
+      expect(short.body.error.details).toMatchObject({ needed: 2500, balance: 1000 });
+      await givePennies(member.userId, 2000);
+      const joined = await join(member.token, { type: 'creator' });
+      expect(joined.status).toBe(201);
+      expect(joined.body.data.payment).toBeNull();
+      expect(joined.body.data.membership).toMatchObject({ creatorMinWalletCents: 2500, wallet: { balanceCents: 3000 } });
+      await expect(db.pennies.spend(member.userId, 501, 'message_request')).rejects.toMatchObject({
+        code: 'MINIMUM_BALANCE',
+        details: { minimum: 2500, needed: 3001, balance: 3000 },
+      });
+      await db.pennies.spend(member.userId, 500, 'message_request');
+    } finally {
+      env.CREATOR_MIN_WALLET_CENTS = 0;
+    }
+  });
+
   describe('the Collector minimum balance', () => {
     const MIN = 100000;
     beforeEach(() => {
@@ -335,7 +358,7 @@ describe('standing: Creators and Collectors keep their membership by meeting its
       const spent = db.pennies.spend(member.userId, balance - MIN + 1, 'message_request');
       await expect(spent).rejects.toMatchObject({
         status: 402,
-        code: 'COLLECTOR_MINIMUM',
+        code: 'MINIMUM_BALANCE',
         details: { needed: balance + 1, balance },
       });
       await db.pennies.spend(member.userId, balance - MIN, 'message_request');

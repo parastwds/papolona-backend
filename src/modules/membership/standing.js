@@ -8,16 +8,16 @@ const { isCreativeInvestor } = require('../membership/creativeInvestor');
  * - Creator: convert a completed series into an NFT at least once every STANDING_PERIOD_DAYS. A provisional
  *   Creator (before their first Level 1 conversion) has no terms yet; their first period starts when they
  *   become full.
- * - Collector: buy a member's NFT at least once every COLLECTOR_PERIOD_DAYS (a month), and keep at least
+ * - Collector: buy a member's NFT at least once every COLLECTOR_PERIOD_DAYS (two months), and keep at least
  *   COLLECTOR_MIN_WALLET_CENTS pennies (no spend may take them below it, see pennies.spendIn). A Collector
- *   who misses the month is allocated an NFT, or forfeits their pennies and the membership when they
+ *   who misses their period is allocated an NFT, or forfeits their pennies and the membership when they
  *   cannot cover one: see collectorTerms.js. With nothing in the Collectors' auction, the deadline waits.
  * A Creator who misses their terms returns to Explorer, and can choose Creator again at any time (which
  * starts a new period). Explorers have no terms. All amounts are demo values for now.
  */
 
 const DAY = 24 * 60 * 60 * 1000;
-// A Collector's period is a month; a Creator's two.
+// Collectors' and Creators' periods: two months each, set apart.
 const periodDaysOf = (type) => (type === 'collector' ? env.COLLECTOR_PERIOD_DAYS : env.STANDING_PERIOD_DAYS);
 const latest = (...dates) => dates.filter(Boolean).reduce((a, b) => (new Date(b) > new Date(a) ? b : a), null);
 
@@ -54,13 +54,15 @@ async function standing(user, now = new Date()) {
       dueBy,
       lastConversionAt: lastConversionAt ?? null,
       walletCents,
+      minWalletCents: env.CREATOR_MIN_WALLET_CENTS,
+      walletOk: walletCents >= env.CREATOR_MIN_WALLET_CENTS,
       depositCents: env.CREATOR_DEPOSIT_CENTS,
       currency: 'PNY',
     };
   }
 
   const lastPurchaseAt = await db.payments.lastPaidAt(user.id, 'nft_purchase');
-  // A member's NFT bought keeps a Collector a month.
+  // A member's NFT bought keeps a Collector for a period.
   const dueBy = latest(firstPeriodEnds, plusPeriod(lastPurchaseAt));
   const minWalletCents = env.COLLECTOR_MIN_WALLET_CENTS;
   let met = new Date(dueBy) > now;

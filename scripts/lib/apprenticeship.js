@@ -1,8 +1,9 @@
 /**
  * Development scripts only: completes an account's apprenticeship in the database, the way the app would
- * have: Singles, then Twins (APPRENTICE_SINGLES and APPRENTICE_TWINS, see series.apprenticeship), every
- * reading passed. Series it already completed count. One reading a day, the newest two days ago. The
- * questionnaire is not answered here: accounts made by the seed scripts answer it at sign-up.
+ * have: Singles, then Twins (APPRENTICE_SINGLES and APPRENTICE_TWINS, see series.apprenticeship), then a
+ * Level 1 series, every reading passed. Series it already completed count. One reading a day, the newest
+ * two days ago. The questionnaire is not answered here: accounts made by the seed scripts answer it at
+ * sign-up.
  */
 
 const env = require('../../src/config/env');
@@ -81,6 +82,7 @@ async function completeApprenticeship(userId, { model = 'dev-script' } = {}) {
   const lengths = [
     ...Array(Math.max(0, env.APPRENTICE_SINGLES - (done[1] ?? 0))).fill(1),
     ...Array(Math.max(0, env.APPRENTICE_TWINS - (done[2] ?? 0))).fill(2),
+    ...((done[3] ?? 0) >= 1 ? [] : [3]),
   ];
   const readings = lengths.reduce((sum, n) => sum + n, 0);
   const now = Date.now();

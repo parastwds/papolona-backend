@@ -16,4 +16,5 @@ Object.assign(process.env, {
   READINGS_PER_PERIOD: '1000',
   // Tests give Collectors small balances; the Collector minimum has its own tests (membership.test.js).
   COLLECTOR_MIN_WALLET_CENTS: '0',
+  CREATOR_MIN_WALLET_CENTS: '0',
 });

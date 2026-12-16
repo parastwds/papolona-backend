@@ -13,13 +13,13 @@ const push = require('../push/push.service');
 
 /**
  * Membership, in three steps:
- * - Apprentice ('probation'): APPRENTICE_SINGLES Singles, then APPRENTICE_TWINS Twins, then the
- *   questionnaire (see series.apprenticeship). Joining sends the graduation certificate by email.
+ * - Apprentice ('probation'): APPRENTICE_SINGLES Singles, then APPRENTICE_TWINS Twins, the questionnaire,
+ *   then a Level 1 series (see series.apprenticeship). Joining sends the graduation certificate by email.
  * - Member: once the apprenticeship is complete the user joins the collective and chooses a membership
  *   (MEMBERSHIP_TYPES: Explorer, Creator or Collector), which unlocks series. Explorer and Collector start
  *   at once. Creator starts provisional: they read like an Explorer until their first Level 1 conversion
- *   makes them a full Creator (and starts their monthly fee); a member who was a full Creator before is
- *   full again at once. Members keep their emblems in their gallery and can buy on the marketplace. The
+ *   makes them a full Creator; a member who was a full Creator before is full again at once. Creator and
+ *   Collector are free, but each keeps a minimum balance (CREATOR_MIN_WALLET_CENTS, COLLECTOR_MIN_WALLET_CENTS). Members keep their emblems in their gallery and can buy on the marketplace. The
  *   membership is separate from the questionnaire's cohort, which only suggests one.
  * - Active member: a member who has bought the Sensitisation Package and paid to convert an emblem into an
  *   NFT within the last ACTIVE_WINDOW_DAYS. Each conversion opens a new window; there is no upper limit.
@@ -92,7 +92,7 @@ const stonePrice = () => packagePrice(PACKAGES[0]);
  * - Explorer: free; singles, twins and Level 1 series only; cannot convert or sell (no profit).
  * - Creator: every level; converts and sells NFTs; must convert at least once every two months.
  * - Collector: free, but needs COLLECTOR_MIN_WALLET_CENTS; buys NFTs, no readings (series.canRead); buys a
- *   member's NFT every month, or is allocated one; unable to cover it, forfeits the membership and their
+ *   member's NFT every two months, or is allocated one; unable to cover it, forfeits the membership and their
  *   pennies (collectorTerms.js).
  */
 const MEMBERSHIP_TYPES = [
@@ -112,11 +112,12 @@ const MEMBERSHIP_TYPES = [
     id: 'creator',
     title: 'Creator',
     tagline: 'For artists, writers and entrepreneurs',
+    // As the client's table words it (section 7).
     benefits: [
-      'Start as a provisional Creator: Single, Twin and Level 1 readings',
-      'Convert your first Level 1 series into an NFT to become a full Creator',
-      'Then every level, 1 to 4, and sell your NFTs',
-      'Convert at least one series every two months',
+      `Keep a minimum balance of ${env.CREATOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies`,
+      'Start as a provisional Creator: Single, Twin and Level 1 readings, free',
+      'Convert your first Level 1 series into an NFT to become a full Creator: every level, 1 to 4, converting and selling NFTs',
+      'Convert at least one series every two months, or return to Explorer',
       'Papolona acts as your agent: sales revenue shared 50/50',
     ],
     priceCents: () => env.MEMBERSHIP_CREATOR_CENTS,
@@ -128,7 +129,7 @@ const MEMBERSHIP_TYPES = [
     // The terms (see standing.js), as the client worded them.
     benefits: [
       "Buy Papolona members' NFTs at auction, or adopt their series",
-      "Every month, buy a member's NFT, or Papolona buys one for you at its auction starting price",
+      "Every two months, buy a member's NFT, or Papolona buys one for you at its auction starting price",
       `Keep a minimum balance of ${env.COLLECTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies`,
       'Collection management',
       'Failure to comply forfeits the membership, and your pennies go to Papolona as a donation',
@@ -328,6 +329,8 @@ async function getStatus(signedIn, now = new Date()) {
     creatorStartsFree: !user.creatorConfirmedAt,
     // What Collector asks to hold, at all times (joining needs it too).
     collectorMinWalletCents: env.COLLECTOR_MIN_WALLET_CENTS,
+    // What Creator asks to hold, at all times (joining needs it too).
+    creatorMinWalletCents: env.CREATOR_MIN_WALLET_CENTS,
     // Offering their own art as editions: full Creators and Creative Investors.
     canOfferArt:
       isCreativeInvestor(user, now) ||
@@ -373,10 +376,10 @@ async function join(user, typeId) {
   if (!probation.complete) {
     throw ApiError.forbidden(
       'PROBATION_INCOMPLETE',
-      `Membership opens after the apprenticeship: ${probation.singlesRequired} Singles, ${probation.twinsRequired} Twins, then the questionnaire. So far: ${probation.singlesDone} Singles and ${probation.twinsDone} Twins.`,
+      `Membership opens after the apprenticeship: ${probation.singlesRequired} Singles, ${probation.twinsRequired} Twins, the questionnaire, then a Level 1 series. So far: ${probation.singlesDone} Singles and ${probation.twinsDone} Twins${probation.level1Done ? ', and the Level 1' : ''}.`,
     );
   }
-  assertCollectorMinimum(user, type);
+  assertMinimum(user, type);
   // Short of pennies for a paid membership: refused before anything changes.
   const fee = type.id === 'creator' && !user.creatorConfirmedAt ? 0 : type.priceCents();
   if (fee > (user.walletCents ?? 0)) {
@@ -430,19 +433,24 @@ async function buyToRejoin(user, now = new Date()) {
   return { listingId: pick.id, seriesId: pick.seriesId, priceCents: pick.startPriceCents };
 }
 
-/** Collector needs its minimum balance from the start (Creative Investors have no terms). */
-function assertCollectorMinimum(user, type) {
-  if (type.id !== 'collector' || isCreativeInvestor(user)) return;
+/** Creator and Collector need their minimum balance from the start (Creative Investors have no terms). */
+function assertMinimum(user, type) {
+  if (isCreativeInvestor(user)) return;
+  const minimum = minimumFor(type.id);
   const balance = user.walletCents ?? 0;
-  if (balance < env.COLLECTOR_MIN_WALLET_CENTS) {
+  if (minimum > 0 && balance < minimum) {
     throw new ApiError(
       402,
       'NOT_ENOUGH_PENNIES',
-      `Collector needs a balance of ${env.COLLECTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies.`,
-      { needed: env.COLLECTOR_MIN_WALLET_CENTS, balance },
+      `${type.title} needs a balance of ${minimum.toLocaleString('en-US')} pennies.`,
+      { needed: minimum, balance },
     );
   }
 }
+
+// The least a Creator or Collector keeps in their wallet; 0 for Explorers.
+const minimumFor = (typeId) =>
+  typeId === 'collector' ? env.COLLECTOR_MIN_WALLET_CENTS : typeId === 'creator' ? env.CREATOR_MIN_WALLET_CENTS : 0;
 
 /**
  * Switches a member's membership, at any time. Each switch to a paid membership charges its first month
@@ -459,7 +467,7 @@ async function chooseType(user, typeId) {
   if (user.membershipType === type.id) {
     throw ApiError.conflict('SAME_MEMBERSHIP', `This is already your membership.`);
   }
-  assertCollectorMinimum(user, type);
+  assertMinimum(user, type);
   // Back to Collector after losing it: one NFT bought at once, at its auction starting price.
   const rejoined = type.id === 'collector' ? await buyToRejoin(user) : null;
   const payment = await chargeMembership(user, type);
