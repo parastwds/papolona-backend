@@ -7,6 +7,10 @@ const art = require('../art/art.service');
 const push = require('../push/push.service');
 const adoption = require('../adoption/adoption.service');
 
+// Collectors and Creative Investors: who may offer on an Explorer's Level 1.
+const isInvestor = (user) =>
+  isCreativeInvestor(user) || (user.status === 'member' && user.membershipType === 'collector');
+
 /**
  * Member profiles, opened from search in Discover. Anyone signed in sees a member's name, photo, bio,
  * country, membership, how many readings they have, and every emblem set they hold (their NFTs among
@@ -74,17 +78,23 @@ async function profile(viewer, id) {
   const [owned, adoptable] = await Promise.all([series.list(id), adoption.openOnProfile(id)]);
   const emblems = owned.filter((s) => s.revealedCount > 0 && s.artworkKey !== series.NO_ARTWORK);
   const nfts = emblems.filter((s) => s.convertedAt);
+  // An Explorer's completed Level 1 series, open to an investor's offer before it is an NFT (see offers).
+  const commissionable =
+    id === viewer.id || !series.isExplorer(user) || !isInvestor(viewer)
+      ? []
+      : emblems.filter((s) => s.length === 3 && s.status === 'completed' && !s.convertedAt && !s.acquired);
   const result = {
     art: artworks,
     emblems,
     nfts,
+    commissionable,
     adoptable,
-    // The viewer's own offers waiting on these NFTs: { [seriesId]: { id, amount } }.
+    // The viewer's own offers waiting on these NFTs (and Level 1 series): { [seriesId]: { id, amount } }.
     myOffers:
       id === viewer.id
         ? {}
         : Object.fromEntries(
-            Object.entries(await db.offers.pendingByBuyer(viewer.id, nfts.map((s) => s.id))).map(([sid, o]) => [
+            Object.entries(await db.offers.pendingByBuyer(viewer.id, [...nfts, ...commissionable].map((s) => s.id))).map(([sid, o]) => [
               sid,
               { id: o.id, amount: o.amount },
             ]),

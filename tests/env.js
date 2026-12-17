@@ -12,9 +12,8 @@ Object.assign(process.env, {
   RESET_CODE_RESEND_SECONDS: '30',
   LOGIN_MAX_FAILED_ATTEMPTS: '5',
   SMTP_HOST: '',
-  // Tests draw many clues quickly; the six-in-twelve-hours limit has its own test (clue.test.js).
-  READINGS_PER_PERIOD: '1000',
   // Tests give Collectors small balances; the Collector minimum has its own tests (membership.test.js).
   COLLECTOR_MIN_WALLET_CENTS: '0',
   CREATOR_MIN_WALLET_CENTS: '0',
+  CREATIVE_INVESTOR_MIN_WALLET_CENTS: '0',
 });

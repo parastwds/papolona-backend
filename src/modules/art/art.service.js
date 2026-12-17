@@ -134,6 +134,9 @@ async function get(viewer, id) {
 
 /** Buys the next edition in pennies. Resolves to { artwork, edition }. */
 async function buy(viewer, id, now = new Date()) {
+  if (viewer.status === 'member' && require('../series/series.service').isExplorer(viewer)) {
+    throw require('../series/series.service').EXPLORERS_CANNOT_BUY();
+  }
   const result = await db.art.buyEdition(viewer.id, id, { feePercent: env.MARKET_FEE_PERCENT }, now);
   if (!result) throw ApiError.notFound('ARTWORK_NOT_FOUND', 'Artwork not found.');
   if (result.error === 'OWN') throw ApiError.conflict('OWN_ARTWORK', 'This is your own artwork.');

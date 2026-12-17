@@ -27,15 +27,23 @@ const notEnough = (needed, balance) =>
     balance,
   });
 
-// The least a member keeps in their wallet: a Collector COLLECTOR_MIN_WALLET_CENTS, a Creator
-// CREATOR_MIN_WALLET_CENTS (not Creative Investors, nor other members). A spend below it is refused.
+// The least a member keeps in their wallet: a Creative Investor CREATIVE_INVESTOR_MIN_WALLET_CENTS, a
+// Collector COLLECTOR_MIN_WALLET_CENTS, a Creator CREATOR_MIN_WALLET_CENTS (Explorers none). A spend
+// below it is refused, and they are told by email.
 const minimumFor = (type) =>
-  type === 'collector' ? env.COLLECTOR_MIN_WALLET_CENTS : type === 'creator' ? env.CREATOR_MIN_WALLET_CENTS : 0;
+  type === 'creative_investor'
+    ? env.CREATIVE_INVESTOR_MIN_WALLET_CENTS
+    : type === 'collector'
+      ? env.COLLECTOR_MIN_WALLET_CENTS
+      : type === 'creator'
+        ? env.CREATOR_MIN_WALLET_CENTS
+        : 0;
+const TITLES = { creative_investor: 'Creative Investor', collector: 'Collector', creator: 'Creator' };
 const belowMinimum = (type, minimum, needed, balance) =>
   new ApiError(
     402,
     'MINIMUM_BALANCE',
-    `As a ${type === 'collector' ? 'Collector' : 'Creator'} you keep at least ${minimum.toLocaleString('en-US')} pennies. Top up to ${needed.toLocaleString('en-US')} pennies to do this.`,
+    `As a ${TITLES[type]} you keep at least ${minimum.toLocaleString('en-US')} pennies. Top up to ${needed.toLocaleString('en-US')} pennies to do this.`,
     { needed, balance, minimum },
   );
 
@@ -48,13 +56,25 @@ async function spendIn(tx, userId, amount, reason, refId = null, now = new Date(
   // A forfeit is taken from them by their terms, after they have stopped being a Collector.
   if (reason !== 'collector_forfeit') {
     const [u] = await tx
-      .select({ status: U.status, type: U.membershipType, ci: U.creativeInvestorUntil, balance: U.walletCents })
+      .select({
+        status: U.status,
+        type: U.membershipType,
+        ci: U.creativeInvestorUntil,
+        balance: U.walletCents,
+        fundBy: U.collectorFundBy,
+      })
       .from(U)
       .where(eq(U.id, userId));
-    const member = u && u.status === 'member' && !(u.ci && new Date(u.ci) > now);
-    const minimum = member ? minimumFor(u.type) : 0;
+    const member = u && u.status === 'member';
+    const type = member && u.ci && new Date(u.ci) > now ? 'creative_investor' : u?.type;
+    // A Collector still within their days to fund the minimum is not held to it yet.
+    const funding = type === 'collector' && u.fundBy && new Date(u.fundBy) > now && u.balance < env.COLLECTOR_MIN_WALLET_CENTS;
+    const minimum = member && !funding ? minimumFor(type) : 0;
     if (minimum > 0 && u.balance >= amount && u.balance - amount < minimum) {
-      throw belowMinimum(u.type, minimum, amount + minimum, u.balance);
+      const refused = belowMinimum(type, minimum, amount + minimum, u.balance);
+      // Told by email (and push) too. Required here: the db layer loads before the modules.
+      require('../../modules/pennies/minimumNotice').send(userId, { type: TITLES[type], minimum, needed: amount + minimum, balance: u.balance });
+      throw refused;
     }
   }
   const [row] = await tx

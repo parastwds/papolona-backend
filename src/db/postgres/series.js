@@ -1,4 +1,4 @@
-const { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, notExists, sql } = require('drizzle-orm');
+const { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, notExists, sql } = require('drizzle-orm');
 const { alias } = require('drizzle-orm/pg-core');
 const { db } = require('./connection');
 const { nftSeries: S, clueDraws: D, payments: P, users: U, nftListings: L } = require('./schema');
@@ -68,14 +68,33 @@ const series = {
     return toSeries(row ?? null);
   },
 
-  /** How many series of each length the user completed themself (none bought): { [length]: n }. */
-  async countCompletedByLength(userId) {
+  /**
+   * How many series of each length the user completed themself (none bought), since `since` if given:
+   * { [length]: n }.
+   */
+  async countCompletedByLength(userId, since = null) {
     const rows = await db()
       .select({ length: S.length, n: count() })
       .from(S)
-      .where(and(eq(S.userId, userId), eq(S.creatorId, userId), eq(S.status, 'completed')))
+      .where(
+        and(
+          eq(S.userId, userId),
+          eq(S.creatorId, userId),
+          eq(S.status, 'completed'),
+          since ? gte(S.completedAt, since) : undefined,
+        ),
+      )
       .groupBy(S.length);
     return Object.fromEntries(rows.map((r) => [r.length, Number(r.n)]));
+  },
+
+  /** When the user last completed a series of `length` they made themself, or null. */
+  async lastCompletedAt(userId, length) {
+    const [row] = await db()
+      .select({ at: sql`max(${S.completedAt})` })
+      .from(S)
+      .where(and(eq(S.creatorId, userId), eq(S.length, length), eq(S.status, 'completed')));
+    return row?.at ? new Date(row.at) : null;
   },
 
   /** How many of the series the user made have been converted into NFTs (by them, or since sold). */

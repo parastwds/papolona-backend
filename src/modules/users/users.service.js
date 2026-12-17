@@ -34,11 +34,35 @@ async function getMe(user) {
  * membership. readingsDone is every reading the judge has passed, for display.
  */
 async function getProbation(user) {
-  const [readingsDone, progress] = await Promise.all([
+  const [readingsDone, progress, lastDraw] = await Promise.all([
     db.clueDraws.countPassed(user.id),
     series.apprenticeship(user),
+    user.status === 'probation' ? db.clueDraws.latestForUser(user.id) : null,
   ]);
-  return { status: user.status, readingsDone, ...progress };
+  // Inactive for APPRENTICE_INACTIVE_DAYS since their last reading or (re)start: they are advised to start
+  // again (see restartProbation).
+  // (progress has the clock's start as it is now: a late apprenticeship may just have restarted.)
+  const lastActiveAt = series.lastApprenticeActivity({ apprenticeStartedAt: progress.practiceStartedAt }, lastDraw?.generatedAt);
+  const inactiveDays = Math.floor((Date.now() - lastActiveAt.getTime()) / (24 * 60 * 60 * 1000));
+  return {
+    status: user.status,
+    readingsDone,
+    ...progress,
+    inactiveDays: user.status === 'probation' ? inactiveDays : 0,
+    restartAdvised: user.status === 'probation' && inactiveDays >= env.APPRENTICE_INACTIVE_DAYS,
+  };
+}
+
+/** An apprentice starts again from zero: their Singles and Twins count from now. Resolves to the probation. */
+async function restartProbation(user) {
+  if (user.status !== 'probation') {
+    throw ApiError.conflict('ALREADY_MEMBER', 'Your apprenticeship is already complete.');
+  }
+  const now = new Date();
+  await db.users.restartApprenticeship(user.id, user.apprenticeStartedAt, now);
+  // Advised once per inactive spell: starting again ends it.
+  await db.users.update(user.id, { apprenticeInactiveRemindedAt: now });
+  return getProbation(await db.users.findById(user.id));
 }
 
 const EMAIL_TAKEN = () => ApiError.conflict('EMAIL_TAKEN', 'Another account already uses this email.');
@@ -237,6 +261,7 @@ async function deleteAccount(user, { password }) {
 module.exports = {
   getMe,
   getProbation,
+  restartProbation,
   updateProfile,
   uploadAvatar,
   removeAvatar,

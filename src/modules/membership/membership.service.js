@@ -21,8 +21,8 @@ const push = require('../push/push.service');
  *   makes them a full Creator; a member who was a full Creator before is full again at once. Creator and
  *   Collector are free, but each keeps a minimum balance (CREATOR_MIN_WALLET_CENTS, COLLECTOR_MIN_WALLET_CENTS). Members keep their emblems in their gallery and can buy on the marketplace. The
  *   membership is separate from the questionnaire's cohort, which only suggests one.
- * - Active member: a member who has bought the Sensitisation Package and paid to convert an emblem into an
- *   NFT within the last ACTIVE_WINDOW_DAYS. Each conversion opens a new window; there is no upper limit.
+ * - Active member: a member who has converted an NFT they made within the last ACTIVE_WINDOW_DAYS (the
+ *   Sensitisation Package is no longer needed). Each conversion opens a new window; there is no upper limit.
  *   Only active members can sell their NFTs on the marketplace. A member whose window closes is no longer
  *   active until they convert again; they keep everything else.
  * Everything is paid in Papolona pennies (see pennies.service), except the Sensitisation Package and a gift
@@ -89,11 +89,13 @@ const stonePrice = () => packagePrice(PACKAGES[0]);
 /**
  * The memberships a member chooses from at graduation, and can change later (prices are provisional;
  * demo payments charge the first month of a paid one):
- * - Explorer: free; singles, twins and Level 1 series only; cannot convert or sell (no profit).
- * - Creator: every level; converts and sells NFTs; must convert at least once every two months.
- * - Collector: free, but needs COLLECTOR_MIN_WALLET_CENTS; buys NFTs, no readings (series.canRead); buys a
- *   member's NFT every two months, or is allocated one; unable to cover it, forfeits the membership and their
- *   pennies (collectorTerms.js).
+ * - Explorer: free; singles, twins and Level 1 series only, a Level 1 at least every EXPLORER_PERIOD_DAYS;
+ *   cannot convert, sell or buy other members' work; may receive investors' offers on a Level 1.
+ * - Creator: keeps CREATOR_MIN_WALLET_CENTS; every level once full; converts and sells NFTs; converts at
+ *   least once every STANDING_PERIOD_DAYS.
+ * - Collector: free, keeps COLLECTOR_MIN_WALLET_CENTS (COLLECTOR_FUND_GRACE_DAYS to fund it after choosing);
+ *   buys NFTs, practice readings only; buys a member's NFT every COLLECTOR_PERIOD_DAYS, or is allocated
+ *   one; unable to cover it, forfeits the membership and their pennies (collectorTerms.js).
  */
 const MEMBERSHIP_TYPES = [
   {
@@ -102,9 +104,11 @@ const MEMBERSHIP_TYPES = [
     tagline: 'For personal growth',
     benefits: [
       'Free after graduation',
-      'Unlimited Single, Twin and Level 1 readings',
+      'Single, Twin and Level 1 readings',
+      `Complete at least one Level 1 series every ${env.EXPLORER_PERIOD_DAYS} days`,
+      "Investors can make offers on your Level 1 series; you profit once you upgrade to Creator",
+      "Can't buy other members' art",
       'Community participation',
-      'Upgrade to Creator or Collector to convert and sell NFTs',
     ],
     priceCents: () => env.MEMBERSHIP_EXPLORER_CENTS,
   },
@@ -117,7 +121,8 @@ const MEMBERSHIP_TYPES = [
       `Keep a minimum balance of ${env.CREATOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies`,
       'Start as a provisional Creator: Single, Twin and Level 1 readings, free',
       'Convert your first Level 1 series into an NFT to become a full Creator: every level, 1 to 4, converting and selling NFTs',
-      'Convert at least one series every two months, or return to Explorer',
+      `Convert at least one series every ${env.STANDING_PERIOD_DAYS} days, or return to Explorer`,
+      'Back to Explorer? Start a new Level 1 or higher series with the minimum balance to be a Creator again',
       'Papolona acts as your agent: sales revenue shared 50/50',
     ],
     priceCents: () => env.MEMBERSHIP_CREATOR_CENTS,
@@ -129,8 +134,9 @@ const MEMBERSHIP_TYPES = [
     // The terms (see standing.js), as the client worded them.
     benefits: [
       "Buy Papolona members' NFTs at auction, or adopt their series",
-      "Every two months, buy a member's NFT, or Papolona buys one for you at its auction starting price",
-      `Keep a minimum balance of ${env.COLLECTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies`,
+      `Every ${env.COLLECTOR_PERIOD_DAYS} days, buy a member's NFT, or Papolona buys one for you at its auction starting price`,
+      `Keep a minimum balance of ${env.COLLECTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies: you have ${env.COLLECTOR_FUND_GRACE_DAYS} days to fund it after choosing Collector`,
+      'Practice readings (Singles and Twins) if you wish',
       'Collection management',
       'Failure to comply forfeits the membership, and your pennies go to Papolona as a donation',
     ],
@@ -183,10 +189,9 @@ async function activeStatus(user, now = new Date()) {
   ]);
   const activeUntil = lastConversionAt ? new Date(lastConversionAt.getTime() + windowMs()) : null;
   return {
-    // A Creative Investor can sell whether or not they have the package and a recent conversion.
+    // Active: an NFT converted recently (the package is no longer needed). A Creative Investor always is.
     isActive:
-      isCreativeInvestor(user, now) ||
-      (user.status === 'member' && Boolean(stone) && Boolean(activeUntil && activeUntil > now)),
+      isCreativeInvestor(user, now) || (user.status === 'member' && Boolean(activeUntil && activeUntil > now)),
     stoneOrdered: Boolean(stone),
     lastConversionAt,
     activeUntil,
@@ -213,6 +218,10 @@ async function creativeInvestorStatus(user, now = new Date()) {
     active: isCreativeInvestor(user, now),
     until: user.creativeInvestorUntil ?? null,
     thresholdCents: env.CREATIVE_INVESTOR_CENTS,
+    // Mark Dolamore original art worth the same makes one too (granted by the team).
+    artThresholdCents: env.CREATIVE_INVESTOR_CENTS,
+    // What a Creative Investor keeps in pennies, at all times.
+    minWalletCents: env.CREATIVE_INVESTOR_MIN_WALLET_CENTS,
     donatedCents: await donatedThisYear(user.id, now),
     currency: env.MEMBERSHIP_CURRENCY,
     months: env.CREATIVE_INVESTOR_MONTHS,
@@ -245,7 +254,7 @@ async function grantCreativeInvestor(user, { until = untilFrom(new Date()), reas
       '',
       `Thank you. You are a Papolona Creative Investor until ${formatDay(end)}.`,
       '',
-      'Every part of Papolona is open to you: readings at every level, converting and selling NFTs, offering your own art as editions and bidding in the Collectors’ auctions, with no monthly fee and no terms to meet. You also have priority for collaborating with Papolona: propose one from Membership in the app.',
+      `Every part of Papolona is open to you: readings at every level, converting and selling NFTs, offering your own art as editions and bidding in the Collectors’ auctions, with no monthly fee and no terms to meet beyond keeping ${env.CREATIVE_INVESTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies. You also have priority for collaborating with Papolona: propose one from Membership in the app.`,
       '',
       'Papolona',
     ].join('\n'),
@@ -299,7 +308,7 @@ async function contactCreativeInvestor(user, { organisation, role = '', message 
  * their membership asks of them (a Creator or Collector who missed them returns to Explorer here).
  */
 async function getStatus(signedIn, now = new Date()) {
-  const { user, demotedFrom, allocated, forfeitedCents } = await standing.enforce(signedIn, now);
+  const { user, demotedFrom, allocated, forfeitedCents, unfunded } = await standing.enforce(signedIn, now);
   const [probation, active, stoneOrder, retreat, terms] = await Promise.all([
     users.getProbation(user),
     activeStatus(user, now),
@@ -320,7 +329,7 @@ async function getStatus(signedIn, now = new Date()) {
     allowedSeriesLengths: isMember ? series.allowedLengths(user) : [],
     // Explorers cannot convert or sell.
     canProfit: isMember && !series.isExplorer(user),
-    // Collectors don't read (Creative Investors do): the app hides readings when this is false.
+    // Everyone reads now; a Collector's readings are practice (Singles and Twins, see allowedSeriesLengths).
     canRead: series.canRead(user),
     // 'provisional' until a Creator's first Level 1 conversion, then 'full'; null for other memberships.
     creatorStage: isCreativeInvestor(user, now) ? null : creatorStage(user),
@@ -345,6 +354,19 @@ async function getStatus(signedIn, now = new Date()) {
     // Just now, as the Collector terms say: an NFT bought for them, or their pennies forfeited.
     allocated: allocated ?? null,
     forfeitedCents: forfeitedCents ?? 0,
+    // A Collector who did not fund the minimum in time is an Explorer again: shown for a week after the
+    // deadline (whichever request or reminder moved them).
+    collectorUnfunded:
+      Boolean(unfunded) ||
+      (user.membershipType !== 'collector' &&
+        Boolean(user.collectorFundBy) &&
+        new Date(user.collectorFundBy) <= now &&
+        now - new Date(user.collectorFundBy) < 7 * DAY),
+    // A Collector still funding the minimum: { fundBy, daysLeft } (null otherwise).
+    collectorGrace: standing.collectorGrace(user, now),
+    collectorFundGraceDays: env.COLLECTOR_FUND_GRACE_DAYS,
+    // A full Creator moved back to Explorer: a new Level 1 or higher series with the minimum makes them one again.
+    creatorLapsed: Boolean(user.creatorLapsedAt) && user.membershipType === 'explorer',
     // Lost Collector before: rejoining needs one NFT bought at once at its auction starting price.
     collectorLapsed: Boolean(user.collectorLapsedAt),
     wallet: { balanceCents: user.walletCents ?? 0, currency: PENNIES },
@@ -393,6 +415,7 @@ async function join(user, typeId) {
     throw ApiError.conflict('ALREADY_MEMBER', 'You are already a member.');
   }
   const payment = await chargeMembership(user, type);
+  await startCollectorGrace(user, type.id);
   const updated = await db.users.findById(user.id);
   // Joining is graduating from the apprenticeship: the certificate goes out by email.
   const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -433,9 +456,25 @@ async function buyToRejoin(user, now = new Date()) {
   return { listingId: pick.id, seriesId: pick.seriesId, priceCents: pick.startPriceCents };
 }
 
-/** Creator and Collector need their minimum balance from the start (Creative Investors have no terms). */
+/**
+ * Choosing Collector without the minimum starts COLLECTOR_FUND_GRACE_DAYS to fund it (see standing); with
+ * it, or choosing anything else, there is none.
+ */
+async function startCollectorGrace(user, typeId, now = new Date()) {
+  const short = typeId === 'collector' && !isCreativeInvestor(user, now) && (user.walletCents ?? 0) < env.COLLECTOR_MIN_WALLET_CENTS;
+  await db.users.update(user.id, {
+    collectorFundBy: short ? new Date(now.getTime() + env.COLLECTOR_FUND_GRACE_DAYS * DAY) : null,
+    collectorFundRemindedAt: null,
+  });
+}
+
+/**
+ * Creator needs its minimum balance from the start (Creative Investors have no terms). Collector has
+ * COLLECTOR_FUND_GRACE_DAYS to fund it instead (see startCollectorGrace), except to rejoin after losing it.
+ */
 function assertMinimum(user, type) {
   if (isCreativeInvestor(user)) return;
+  if (type.id === 'collector' && !user.collectorLapsedAt) return;
   const minimum = minimumFor(type.id);
   const balance = user.walletCents ?? 0;
   if (minimum > 0 && balance < minimum) {
@@ -472,7 +511,9 @@ async function chooseType(user, typeId) {
   const rejoined = type.id === 'collector' ? await buyToRejoin(user) : null;
   const payment = await chargeMembership(user, type);
   await db.users.setMembershipType(user.id, type.id);
+  await startCollectorGrace(user, type.id);
   if (rejoined) await db.users.update(user.id, { collectorLapsedAt: null });
+  if (type.id === 'creator') await db.users.update(user.id, { creatorLapsedAt: null });
   const updated = await db.users.findById(user.id);
   return { membership: await getStatus(updated), payment: payment && toPayment(payment), rejoined };
 }

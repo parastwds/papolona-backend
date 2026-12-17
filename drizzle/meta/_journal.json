@@ -253,6 +253,13 @@
       "when": 1797420751416,
       "tag": "0035_parked_listings",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797491154399,
+      "tag": "0036_membership_terms_30_days",
+      "breakpoints": true
     }
   ]
 }

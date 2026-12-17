@@ -249,43 +249,13 @@ async function getPromptAllowance(user, now = new Date()) {
  */
 async function getStatus(userId) {
   const now = new Date();
-  const [user, draw, limit] = await Promise.all([
-    db.users.findById(userId),
-    db.clueDraws.latestForUser(userId),
-    readingLimit(userId, now),
-  ]);
+  const [user, draw] = await Promise.all([db.users.findById(userId), db.clueDraws.latestForUser(userId)]);
   return {
-    canGenerate: (!draw || Boolean(draw.interpretation) || isExpired(draw, now)) && limit.remaining > 0,
+    canGenerate: !draw || Boolean(draw.interpretation) || isExpired(draw, now),
     lastClue: toPublicDraw(draw),
     prompts: await getPromptAllowance(user, now),
-    limit,
   };
 }
-
-/**
- * How many clues the user may still draw: at most READINGS_PER_PERIOD in any READING_PERIOD_HOURS. Resolves
- * to { max, periodHours, used, remaining, nextAt }: nextAt is when the next one opens once none remain (the
- * oldest of the last READINGS_PER_PERIOD draws, plus the period), else null.
- */
-async function readingLimit(userId, now = new Date()) {
-  const periodMs = env.READING_PERIOD_HOURS * 60 * 60 * 1000;
-  const max = env.READINGS_PER_PERIOD;
-  const times = await db.clueDraws.drawTimesSince(userId, new Date(now.getTime() - periodMs));
-  const used = times.length;
-  const remaining = Math.max(0, max - used);
-  const nextAt = remaining > 0 ? null : new Date(new Date(times[max - 1]).getTime() + periodMs);
-  return { max, periodHours: env.READING_PERIOD_HOURS, used, remaining, nextAt };
-}
-
-const readingLimitReached = (limit) => {
-  const at = limit.nextAt.toISOString();
-  return new ApiError(
-    409,
-    'READING_LIMIT',
-    `You can draw ${limit.max} clues in ${limit.periodHours} hours. Your next one opens at ${at}.`,
-    { limit },
-  );
-};
 
 /** The user's readings (question, clue and judged interpretation), newest first; pass nextCursor as `before`. */
 async function listHistory(userId, { before, limit = HISTORY_PAGE_SIZE }) {
@@ -407,8 +377,8 @@ async function prompt(userId, drawId) {
 }
 
 /**
- * A six-letter clue drawn from quantum random numbers for the user's question. At most READINGS_PER_PERIOD in
- * any READING_PERIOD_HOURS (409 READING_LIMIT), and no skipping either: only the latest clue can be interpreted, so it must be interpreted (and judged) before
+ * A six-letter clue drawn from quantum random numbers for the user's question. There is no limit on how many,
+ * but no skipping either: only the latest clue can be interpreted, so it must be interpreted (and judged) before
  * another is drawn. A failed reading with attempts left may be resubmitted, or left for a new one.
  */
 async function generateClue(userId, { question }) {
@@ -416,9 +386,7 @@ async function generateClue(userId, { question }) {
     throw new ApiError(503, 'CLUE_NOT_CONFIGURED', 'Clue generation is not available right now.');
   }
 
-  // Collectors buy NFTs; they don't read (a reading already open can still be finished).
   const reader = await db.users.findById(userId);
-  if (reader && !series.canRead(reader)) throw series.COLLECTORS_DONT_READ();
 
   const now = new Date();
   const latest = await db.clueDraws.latestForUser(userId);
@@ -427,9 +395,6 @@ async function generateClue(userId, { question }) {
       lastClue: toPublicDraw(latest),
     });
   }
-  // Six clues in twelve hours: the seventh waits until the first is twelve hours old.
-  const limit = await readingLimit(userId, now);
-  if (limit.remaining <= 0) throw readingLimitReached(limit);
   // An apprentice whose Singles and Twins are done answers the questionnaire before their Level 1.
   if (reader?.status === 'probation' && (await series.apprenticeship(reader, now)).stage === 'questionnaire') {
     throw ApiError.conflict(

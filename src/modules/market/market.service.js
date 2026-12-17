@@ -70,7 +70,8 @@ function auctionOf(offer, bids, viewer, now) {
       bidCount: 0,
       canBid: false,
       // During the auction, Collectors only; after it, anyone.
-      canBuy: offer.status === 'active' && !mine && (!inAuction || isCollector(viewer)),
+      // Explorers buy nothing from other members.
+      canBuy: offer.status === 'active' && !mine && !series.isExplorer(viewer) && (!inAuction || isCollector(viewer)),
     };
   }
   const highestCents = bids?.highestCents ?? null;
@@ -85,7 +86,7 @@ function auctionOf(offer, bids, viewer, now) {
     highestBidMine,
     ...(mine && bids && { highestBidder: { id: bids.highestBidderId, name: publicName(bids.highestBidderName) } }),
     canBid: inAuction && !mine && !highestBidMine && isCollector(viewer),
-    canBuy: offer.status === 'active' && !inAuction && !bids && !mine,
+    canBuy: offer.status === 'active' && !inAuction && !bids && !mine && !series.isExplorer(viewer),
   };
 }
 
@@ -255,7 +256,7 @@ async function create(signedIn, { seriesId, priceCents }, now = new Date()) {
   if (!(await membership.activeStatus(user)).isActive) {
     throw ApiError.forbidden(
       'ACTIVE_MEMBERSHIP_REQUIRED',
-      'Only active members can sell: order the meditation stone and convert an emblem to become active.',
+      'Only active members can sell: convert an NFT you made to become active.',
     );
   }
   if (priceCents < MIN_PRICE_CENTS || priceCents > MAX_PRICE_CENTS) {
@@ -364,6 +365,7 @@ async function buy(signedIn, id, now = new Date()) {
   const offer = await findOffer(id);
   if (offer.sellerId === user.id) throw ApiError.conflict('OWN_LISTING', 'This is your own listing.');
   if (offer.status !== 'active') throw ApiError.conflict('LISTING_CLOSED', 'This NFT is no longer for sale.');
+  if (series.isExplorer(user)) throw series.EXPLORERS_CANNOT_BUY();
   if (offer.collectorsUntil && new Date(offer.collectorsUntil) > now) {
     if (!dutch.isDutch(offer)) {
       throw ApiError.conflict('IN_AUCTION', 'This NFT is in the Collectors’ auction: Collectors bid on it until it closes.');

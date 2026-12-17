@@ -25,6 +25,12 @@ const TOP_LEVEL = {
   collectorNudgedAt: 'collectorNudgedAt',
   collectorReminderFor: 'collectorReminderFor',
   collectorLapsedAt: 'collectorLapsedAt',
+  collectorFundBy: 'collectorFundBy',
+  collectorFundRemindedAt: 'collectorFundRemindedAt',
+  creatorLapsedAt: 'creatorLapsedAt',
+  explorerRemindedAt: 'explorerRemindedAt',
+  apprenticeStartedAt: 'apprenticeStartedAt',
+  apprenticeInactiveRemindedAt: 'apprenticeInactiveRemindedAt',
   creativeInvestorUntil: 'creativeInvestorUntil',
   creativeInvestorReminderFor: 'creativeInvestorReminderFor',
   failedLoginAttempts: 'failedLoginAttempts',
@@ -110,6 +116,12 @@ function toUser(row, identities, { secrets }) {
     creatorConfirmedAt: row.creatorConfirmedAt ?? null,
     collectorReminderFor: row.collectorReminderFor ?? null,
     collectorLapsedAt: row.collectorLapsedAt ?? null,
+    collectorFundBy: row.collectorFundBy ?? null,
+    collectorFundRemindedAt: row.collectorFundRemindedAt ?? null,
+    creatorLapsedAt: row.creatorLapsedAt ?? null,
+    explorerRemindedAt: row.explorerRemindedAt ?? null,
+    apprenticeStartedAt: row.apprenticeStartedAt ?? null,
+    apprenticeInactiveRemindedAt: row.apprenticeInactiveRemindedAt ?? null,
     collectorNudgedAt: row.collectorNudgedAt ?? null,
     creativeInvestorUntil: row.creativeInvestorUntil ?? null,
     creativeInvestorReminderFor: row.creativeInvestorReminderFor ?? null,
@@ -202,6 +214,48 @@ module.exports = {
     return load(eq(U.id, id));
   },
 
+  /**
+   * Restarts an apprentice's clock at `now` (their Singles and Twins count from zero again), unless it was
+   * restarted since `from` was read. Resolves to whether this call restarted it.
+   */
+  async restartApprenticeship(id, from, now = new Date()) {
+    const rows = await db()
+      .update(U)
+      .set({ apprenticeStartedAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(U.id, id),
+          eq(U.status, 'probation'),
+          from ? eq(U.apprenticeStartedAt, from) : isNull(U.apprenticeStartedAt),
+        ),
+      )
+      .returning({ id: U.id });
+    return rows.length > 0;
+  },
+
+  /**
+   * Apprentices (not deleted) with their latest clue draw: [{ user, lastDrawAt }], up to `limit`, for the
+   * apprenticeship's checks (the 28-day clock, inactivity).
+   */
+  async apprenticesWithLastDraw(limit = 500) {
+    const rows = await db()
+      .select({ id: U.id, last: sql`(select max(d.generated_at) from clue_draws d where d.user_id = "users"."id")` })
+      .from(U)
+      .where(and(eq(U.status, 'probation'), isNull(U.deletedAt)))
+      .limit(limit);
+    return Promise.all(rows.map(async (r) => ({ user: await this.findById(r.id), lastDrawAt: r.last ? new Date(r.last) : null })));
+  },
+
+  /** Members of membership `type` (not deleted), up to `limit`. */
+  async membersOfType(type, limit = 500) {
+    const rows = await db()
+      .select({ id: U.id })
+      .from(U)
+      .where(and(eq(U.status, 'member'), eq(U.membershipType, type), isNull(U.deletedAt)))
+      .limit(limit);
+    return Promise.all(rows.map((r) => this.findById(r.id)));
+  },
+
   /** Development only (seed scripts): moves the sign-up date, where the apprenticeship's days count from. */
   async setCreatedAt(id, at) {
     await db().update(U).set({ createdAt: at }).where(eq(U.id, id));
@@ -285,7 +339,7 @@ module.exports = {
           isNull(U.deletedAt),
           or(isNull(U.creativeInvestorUntil), lte(U.creativeInvestorUntil, now)),
           lte(U.membershipTypeSince, since),
-          sql`not exists (select 1 from payments p where p.user_id = ${U.id} and p.purpose = 'nft_purchase' and p.status = 'succeeded' and p.created_at > ${since})`,
+          sql`not exists (select 1 from payments p where p.user_id = "users"."id" and p.purpose = 'nft_purchase' and p.status = 'succeeded' and p.created_at > ${since})`,
         ),
       )
       .limit(limit);
@@ -295,7 +349,7 @@ module.exports = {
   /** Every Collector member (not deleted), with when they last bought a member NFT: [{ user, lastPurchaseAt }]. */
   async collectorsWithLastPurchase() {
     const rows = await db()
-      .select({ id: U.id, last: sql`(select max(p.created_at) from payments p where p.user_id = ${U.id} and p.purpose = 'nft_purchase' and p.status = 'succeeded')` })
+      .select({ id: U.id, last: sql`(select max(p.created_at) from payments p where p.user_id = "users"."id" and p.purpose = 'nft_purchase' and p.status = 'succeeded')` })
       .from(U)
       .where(and(eq(U.status, 'member'), eq(U.membershipType, 'collector'), isNull(U.deletedAt)));
     return Promise.all(

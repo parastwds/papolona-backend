@@ -342,7 +342,12 @@ async function dispatchDue(now = new Date()) {
   const collectorTerms = require('../membership/collectorTerms');
   const collectorReminders = await collectorTerms.remindDue(now);
   const collectorTermsSettled = await collectorTerms.settleDue(now);
-  const total = [reminders, readings, active, lastHour, collectors, creativeInvestors, adoption, collectorReminders].reduce((n, r) => n + r.sent + r.failed, 0);
+  const collectorFunding = await collectorTerms.remindFunding(now);
+  // Explorers' Level 1 countdown, and apprentices past their days or inactive.
+  const countdowns = require('../membership/countdowns');
+  const explorers = await countdowns.remindExplorers(now);
+  const apprentices = await countdowns.checkApprentices(now);
+  const total = [reminders, readings, active, lastHour, collectors, creativeInvestors, adoption, collectorReminders, collectorFunding, explorers, apprentices].reduce((n, r) => n + r.sent + r.failed, 0);
   if (total > 0) {
     logger.info(
       `Reminders: ${reminders.sent} sent, ${reminders.failed} failed; reading reminders: ${readings.sent} sent, ${readings.failed} failed; active membership: ${active.sent} sent, ${active.failed} failed; last hour: ${lastHour.sent} sent, ${lastHour.failed} failed; collectors: ${collectors.sent} sent, ${collectors.failed} failed; creative investors: ${creativeInvestors.sent} sent, ${creativeInvestors.failed} failed; adoption: ${adoption.sent} sent, ${adoption.failed} failed`,
@@ -360,6 +365,9 @@ async function dispatchDue(now = new Date()) {
     pushReceipts,
     collectorReminders,
     collectorTerms: collectorTermsSettled,
+    collectorFunding,
+    explorers,
+    apprentices,
   };
 }
 

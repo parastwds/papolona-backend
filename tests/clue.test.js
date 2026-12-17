@@ -180,7 +180,6 @@ describe('GET /clue-string', () => {
       canGenerate: true,
       lastClue: null,
       prompts: { stage: 'apprentice', limit: 90, used: 0, remaining: 90, resetsAt: expect.any(String) },
-      limit: { max: 1000, periodHours: 12, used: 0, remaining: 1000, nextAt: null },
     });
   });
 
@@ -279,24 +278,70 @@ describe('GET /users/me/probation', () => {
       twinsRequired: 10,
       practiceDays: 28,
       practiceEndsAt: expect.any(String),
+      practiceStartedAt: expect.any(String),
       practiceLate: false,
+      restarted: false,
       questionnaireDone: true,
       level1Done: false,
       current: null,
       complete: false,
+      inactiveDays: 0,
+      restartAdvised: false,
     });
     const days = (new Date(res.body.data.practiceEndsAt) - Date.now()) / (24 * 60 * 60 * 1000);
     expect(days).toBeGreaterThan(27.9);
     expect(days).toBeLessThanOrEqual(28);
   });
 
-  test('28 days is a target: past it the practice is flagged late, nothing resets', async () => {
+  test('Singles and Twins not done within 28 days start again from zero', async () => {
     const { tokens, user } = await registerUser();
     await db.testing.addCompletedSeries(user.id, 1, 4);
     await db.testing.backdateUser(user.id, 29);
-    expect((await probation(tokens.accessToken)).body.data).toMatchObject({ singlesDone: 4, practiceLate: true, stage: 'single' });
+    // Those 4 were completed before the restart, so they count no more.
+    await db.testing.backdateCompletedSeries(user.id, 29);
+    const after = (await probation(tokens.accessToken)).body.data;
+    expect(after).toMatchObject({ singlesDone: 0, stage: 'single', restarted: true });
+    const days = (new Date(after.practiceEndsAt) - Date.now()) / (24 * 60 * 60 * 1000);
+    expect(days).toBeGreaterThan(27.9);
+    // Done within the new 28 days: on to the questionnaire and the Level 1.
     await db.testing.completePractice(user.id);
-    expect((await probation(tokens.accessToken)).body.data).toMatchObject({ practiceLate: false, stage: 'level1' });
+    expect((await probation(tokens.accessToken)).body.data).toMatchObject({ restarted: false, stage: 'level1' });
+  });
+
+  test('after 60 days without a reading an apprentice is advised to start again, and can', async () => {
+    const { tokens, user } = await registerUser();
+    // Past their Singles and Twins, on to the Level 1 (in practice, the 28 days restart them first).
+    await db.testing.completePractice(user.id);
+    await db.testing.backdateUser(user.id, 61);
+    await db.testing.backdateDraws(user.id, 61 * 24 * 60 * 60 * 1000);
+    const advised = (await probation(tokens.accessToken)).body.data;
+    expect(advised).toMatchObject({ stage: 'level1', restartAdvised: true, inactiveDays: 61 });
+    const restarted = await api().post('/api/v1/users/me/probation/restart').set(bearer(tokens.accessToken));
+    expect(restarted.status).toBe(200);
+    // Started again: no longer inactive.
+    expect(restarted.body.data).toMatchObject({ singlesDone: 0, stage: 'single', restartAdvised: false, inactiveDays: 0 });
+  });
+
+  test('the dispatcher advises only apprentices with no reading in 60 days, once', async () => {
+    const countdowns = require('../src/modules/membership/countdowns');
+    const quiet = await registerUser();
+    const busy = await registerUser();
+    const day = 24 * 60 * 60 * 1000;
+    // Past their Singles and Twins (else the 28 days restart them first).
+    for (const p of [quiet, busy]) {
+      const draw = (await generate(p.tokens.accessToken)).body.data;
+      await interpret(p.tokens.accessToken, draw.id);
+      await db.testing.completePractice(p.user.id);
+      await db.testing.backdateUser(p.user.id, 70);
+      await db.testing.backdateDraws(p.user.id, 2 * day);
+    }
+    // Only the quiet one's last reading is 61 days old.
+    await db.testing.backdateDraws(quiet.user.id, 61 * day);
+    const first = await countdowns.checkApprentices();
+    expect(first.sent).toBe(1);
+    expect((await probation(quiet.tokens.accessToken)).body.data.restartAdvised).toBe(true);
+    expect((await probation(busy.tokens.accessToken)).body.data.restartAdvised).toBe(false);
+    expect((await countdowns.checkApprentices()).sent).toBe(0);
   });
 
   test('10 Singles, then 10 Twins, the questionnaire, then a Level 1: loose readings do not count', async () => {
@@ -568,36 +613,14 @@ describe('POST /clue-string/:id/interpretation', () => {
     expect((await generate(tokens.accessToken)).status).toBe(201);
   });
 
-  test('six clues in twelve hours: the seventh opens twelve hours after the first', async () => {
-    const saved = env.READINGS_PER_PERIOD;
-    env.READINGS_PER_PERIOD = 6;
-    try {
-      const { tokens, user } = await registerUser();
-      const hour = 60 * 60 * 1000;
-      for (let i = 0; i < 6; i += 1) {
-        const draw = (await generate(tokens.accessToken)).body.data;
-        await interpret(tokens.accessToken, draw.id);
-        // An hour apart: the first of the six is now 5 hours older than the last.
-        await db.testing.backdateDraws(user.id, hour);
-      }
-      const { body } = await status(tokens.accessToken);
-      expect(body.data.canGenerate).toBe(false);
-      expect(body.data.limit).toMatchObject({ max: 6, periodHours: 12, used: 6, remaining: 0, nextAt: expect.any(String) });
-      const refused = await generate(tokens.accessToken);
-      expect(refused.status).toBe(409);
-      expect(refused.body.error.code).toBe('READING_LIMIT');
-      // The first clue was drawn 6 hours ago: the seventh opens 6 hours from now.
-      const wait = new Date(body.data.limit.nextAt) - Date.now();
-      expect(wait).toBeGreaterThan(5.9 * hour);
-      expect(wait).toBeLessThanOrEqual(6 * hour);
-
-      // Twelve hours after the first, one opens again.
-      await db.testing.backdateDraws(user.id, 6 * hour);
-      expect((await status(tokens.accessToken)).body.data.limit).toMatchObject({ used: 5, remaining: 1, nextAt: null });
-      expect((await generate(tokens.accessToken)).status).toBe(201);
-    } finally {
-      env.READINGS_PER_PERIOD = saved;
+  test('no limit on readings: many clues in a row', async () => {
+    const { tokens } = await registerUser();
+    for (let i = 0; i < 8; i += 1) {
+      const draw = (await generate(tokens.accessToken)).body.data;
+      await interpret(tokens.accessToken, draw.id);
     }
+    expect((await status(tokens.accessToken)).body.data.canGenerate).toBe(true);
+    expect((await generate(tokens.accessToken)).status).toBe(201);
   });
 
   test('an uninterpreted clue past its 2 hours no longer blocks the next one', async () => {

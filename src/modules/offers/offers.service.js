@@ -9,6 +9,7 @@ const membership = require('../membership/membership.service');
 const series = require('../series/series.service');
 const standing = require('../membership/standing');
 const push = require('../push/push.service');
+const { isCreativeInvestor } = require('../membership/creativeInvestor');
 
 /**
  * Offers on a member's NFTs, made from their profile (where the viewer can see the NFTs once the member
@@ -50,13 +51,33 @@ const notify = async (mail) => {
 };
 
 /**
+ * An Explorer's Level 1 series is open to an investor's offer (a Collector's or a Creative Investor's) to
+ * commercialise it before it is an NFT: completed, made by them, unconverted. The Explorer cannot profit
+ * from it until they upgrade to Creator and convert it (see accept).
+ */
+async function isCommissionable(s, buyer, now = new Date()) {
+  if (s.length !== 3 || s.status !== 'completed' || s.convertedAt) return false;
+  if (s.creatorId && s.creatorId !== s.userId) return false;
+  if (!isInvestor(buyer, now)) return false;
+  const owner = await db.users.findById(s.userId);
+  return Boolean(owner) && series.isExplorer(owner);
+}
+
+const isInvestor = (user, now = new Date()) =>
+  isCreativeInvestor(user, now) || (user.status === 'member' && user.membershipType === 'collector');
+
+/**
  * Makes an offer on another member's NFT: { seriesId, amount, message }. Resolves to { offer }. 404 when
  * the NFT can't be seen, 409 OWN_NFT / LISTED_FOR_SALE (with its listingId) / OFFER_PENDING, 402 when short.
  */
 async function make(buyer, { seriesId, amount, message = '' }, now = new Date()) {
+  if (series.isExplorer(buyer)) throw series.EXPLORERS_CANNOT_BUY();
   const nft = await db.offers.seriesById(seriesId);
-  if (!nft || !nft.convertedAt) throw ApiError.notFound('NFT_NOT_FOUND', 'NFT not found.');
+  if (!nft) throw ApiError.notFound('NFT_NOT_FOUND', 'NFT not found.');
   if (nft.userId === buyer.id) throw ApiError.conflict('OWN_NFT', 'This NFT is already yours.');
+  if (!nft.convertedAt && !(await isCommissionable(nft, buyer, now))) {
+    throw ApiError.notFound('NFT_NOT_FOUND', 'NFT not found.');
+  }
   const blocks = await db.dms.blocksBetween(buyer.id, nft.userId);
   if (blocks.byX || blocks.byY) throw ApiError.notFound('NFT_NOT_FOUND', 'NFT not found.');
   // NFTs are public on their owner's profile: anyone signed in may make an offer.
@@ -79,20 +100,23 @@ async function make(buyer, { seriesId, amount, message = '' }, now = new Date())
     }
     throw err;
   }
+  // An Explorer's Level 1: they may accept once they are a Creator and have converted it.
+  const what = nft.convertedAt ? 'NFT' : 'Level 1 series';
+  const upgrade = nft.convertedAt ? '' : ' To accept it, upgrade to Creator and convert the series into an NFT.';
   push.notify(nft.userId, {
     category: 'market',
-    title: `${publicName(buyer.name)} offers ${amount.toLocaleString('en-US')} pennies for your NFT`,
-    body: offer.message || 'Accept or decline the offer.',
+    title: `${publicName(buyer.name)} offers ${amount.toLocaleString('en-US')} pennies for your ${what}`,
+    body: (offer.message || 'Accept or decline the offer.') + upgrade,
     data: { screen: 'Reminders' },
   });
   const owner = await db.users.findById(nft.userId);
   if (owner) {
     await notify({
       to: owner.email,
-      subject: 'An offer on your NFT',
-      text: `Hello ${owner.name},\n\n${publicName(buyer.name)} offers ${amount.toLocaleString('en-US')} pennies for one of your NFTs${
+      subject: `An offer on your ${what}`,
+      text: `Hello ${owner.name},\n\n${publicName(buyer.name)} offers ${amount.toLocaleString('en-US')} pennies for your ${what}${
         offer.message ? `:\n\n"${offer.message}"` : '.'
-      }\n\nOpen Papolona (Profile > Notifications) to accept or decline it.\n\nPapolona`,
+      }${upgrade ? `\n\n${upgrade.trim()}` : ''}\n\nOpen Papolona (Profile > Notifications) to accept or decline it.\n\nPapolona`,
     });
   }
   return { offer: (await toPublic([{ ...offer, series: nft, buyerName: buyer.name, ownerName: owner?.name }]))[0] };
@@ -113,12 +137,19 @@ async function accept(signedIn, id, now = new Date()) {
   const offer = await db.offers.findById(id);
   if (!offer || offer.ownerId !== user.id) throw ApiError.notFound('OFFER_NOT_FOUND', 'Offer not found.');
   if (series.isExplorer(user)) {
-    throw ApiError.forbidden('EXPLORER_CANNOT_PROFIT', 'Explorers cannot sell NFTs. Upgrade to Creator or Collector to sell.');
+    throw ApiError.forbidden(
+      'EXPLORER_CANNOT_PROFIT',
+      'Explorers can receive offers but cannot profit from them. Upgrade to Creator, convert this Level 1 into an NFT, then accept.',
+    );
+  }
+  const nft = await db.offers.seriesById(offer.seriesId);
+  if (nft && nft.userId === user.id && !nft.convertedAt) {
+    throw ApiError.conflict('CONVERT_FIRST', 'Convert this series into an NFT first, then accept the offer.');
   }
   if (!(await membership.activeStatus(user, now)).isActive) {
     throw ApiError.forbidden(
       'ACTIVE_MEMBERSHIP_REQUIRED',
-      'Only active members can sell: order the Sensitisation Package and convert an emblem to become active.',
+      'Only active members can sell: convert an NFT you made to become active.',
     );
   }
   const result = await db.offers.accept(user.id, id, { feePercent: env.MARKET_FEE_PERCENT, royaltyPercent: env.FOUNDER_ROYALTY_PERCENT }, now);
@@ -166,4 +197,4 @@ async function withdraw(user, id, now = new Date()) {
   return list(user);
 }
 
-module.exports = { make, list, accept, decline, withdraw };
+module.exports = { make, list, accept, decline, withdraw, isCommissionable };

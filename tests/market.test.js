@@ -127,15 +127,15 @@ describe('conversion and active membership', () => {
     expect(res.body.error.code).toBe('NOT_MINT_ELIGIBLE');
   });
 
-  test('active needs the stone and a conversion within the window', async () => {
+  test('active needs a conversion within the window, not the package', async () => {
     const { token, userId } = await member();
     expect((await membership(token)).active).toMatchObject({ isActive: false, stoneOrdered: false, activeUntil: null });
 
     const triple = await complete(token, 3);
     await convert(token, triple.id);
     let status = await membership(token);
-    // Converted, but no stone yet.
-    expect(status.active).toMatchObject({ isActive: false, stoneOrdered: false, windowDays: env.ACTIVE_WINDOW_DAYS });
+    // Converted: active, with no package.
+    expect(status.active).toMatchObject({ isActive: true, stoneOrdered: false, windowDays: env.ACTIVE_WINDOW_DAYS });
     expect(status.active.activeUntil).toEqual(expect.any(String));
 
     const ordered = await orderStone(token);
@@ -256,10 +256,8 @@ describe('marketplace', () => {
     const { token } = await member();
     const triple = await complete(token, 3);
     expect((await list(token, triple.id, 12000)).body.error.code).toBe('NOT_AN_NFT');
+    // Converting makes them active: no package needed.
     await convert(token, triple.id);
-    // Converted, but not active without the stone.
-    expect((await list(token, triple.id, 12000)).body.error.code).toBe('ACTIVE_MEMBERSHIP_REQUIRED');
-    await orderStone(token);
     expect((await list(token, triple.id, 50)).body.error.code).toBe('INVALID_PRICE');
     // The auction starts where the seller chooses, never below the floor it drops to: twice the conversion
     // price (9,000 for a Level 1); four times is suggested.
@@ -642,20 +640,19 @@ describe('provisional Creators', () => {
 });
 
 describe('Collectors and readings', () => {
-  test('a Collector cannot start a series or draw a clue; a Creative Investor Collector can', async () => {
+  test('a Collector may make practice readings only; a Creative Investor Collector reads every level', async () => {
     const c = await member();
     await givePennies(c.userId);
     await db.users.update(c.userId, { membershipType: 'collector' });
     const started = await api().post('/api/v1/series').set(bearer(c.token)).send({ length: 3 });
     expect(started.status).toBe(403);
     expect(started.body.error.code).toBe('COLLECTORS_DONT_READ');
-    const drawn = await api().post('/api/v1/clue-string').set(bearer(c.token)).send({ question: 'Anything?' });
-    expect(drawn.body.error.code).toBe('COLLECTORS_DONT_READ');
-    expect((await membership(c.token)).canRead).toBe(false);
+    expect((await membership(c.token)).canRead).toBe(true);
+    expect((await membership(c.token)).allowedSeriesLengths).toEqual([1, 2]);
+    expect((await api().post('/api/v1/series').set(bearer(c.token)).send({ length: 1 })).status).toBe(201);
 
     await db.users.update(c.userId, { creativeInvestorUntil: new Date(Date.now() + 24 * 60 * 60 * 1000) });
-    expect((await api().post('/api/v1/series').set(bearer(c.token)).send({ length: 3 })).status).toBe(201);
-    expect((await membership(c.token)).canRead).toBe(true);
+    expect((await membership(c.token)).allowedSeriesLengths).toEqual([1, 2, 3, 6, 12, 24]);
   });
 });
 

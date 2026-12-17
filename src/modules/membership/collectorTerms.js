@@ -79,7 +79,7 @@ async function settle(signedIn, now = new Date()) {
     push.notify(user.id, {
       category: 'membership',
       title: 'Papolona bought you an NFT',
-      body: `You had not bought a member's NFT in the last two months, so one was bought for you at its starting price, ${price}. It is in your Gallery.`,
+      body: `You had not bought a member's NFT in the last ${env.COLLECTOR_PERIOD_DAYS} days, so one was bought for you at its starting price, ${price}. It is in your Gallery.`,
       data: { screen: 'SeriesDetail', params: { seriesId: pick.seriesId } },
     });
     push.notify(pick.sellerId, {
@@ -118,6 +118,73 @@ async function settle(signedIn, now = new Date()) {
     `To become a Collector again you deposit at least ${formatPennies(env.COLLECTOR_MIN_WALLET_CENTS)} and buy one NFT at once, at its auction starting price.`,
   ]);
   return { user: await db.users.findById(user.id), demotedFrom: 'collector', allocated: null, forfeitedCents };
+}
+
+/**
+ * A Collector who chose it without the minimum and did not fund it within COLLECTOR_FUND_GRACE_DAYS
+ * returns to Explorer, keeping their pennies. Resolves like settle, with unfunded: true.
+ */
+async function endUnfunded(user, now = new Date()) {
+  const demoted = await db.users.demoteFrom(user.id, 'collector', now);
+  if (demoted) {
+    // collectorFundBy stays (as the missed deadline): Membership shows why for a week (see getStatus).
+    await db.users.update(user.id, { collectorFundRemindedAt: null });
+    const body = `You did not reach the ${formatPennies(env.COLLECTOR_MIN_WALLET_CENTS)} Collector minimum within ${env.COLLECTOR_FUND_GRACE_DAYS} days, so you are an Explorer again. Your pennies are still yours.`;
+    push.notify(user.id, { category: 'membership', title: 'You are an Explorer again', body, data: { screen: 'Membership' } });
+    await mail(user, 'Your Collector membership did not start', [
+      body,
+      '',
+      `To become a Collector, top up to ${formatPennies(env.COLLECTOR_MIN_WALLET_CENTS)} and choose Collector again.`,
+    ]);
+  }
+  return {
+    user: await db.users.findById(user.id),
+    demotedFrom: demoted ? 'collector' : null,
+    allocated: null,
+    forfeitedCents: 0,
+    unfunded: demoted,
+  };
+}
+
+/**
+ * Collectors still funding their minimum: each of the last TERMS_COUNTDOWN_DAYS days they are reminded how
+ * many days are left; funded, the grace ends; past it unfunded, they return to Explorer. Resolves to
+ * { sent, failed, ended }.
+ */
+async function remindFunding(now = new Date()) {
+  const result = { sent: 0, failed: 0, ended: 0 };
+  for (const user of await db.users.membersOfType('collector')) {
+    if (!user.collectorFundBy || isCreativeInvestor(user, now)) continue;
+    if (user.walletCents >= env.COLLECTOR_MIN_WALLET_CENTS) {
+      await db.users.update(user.id, { collectorFundBy: null, collectorFundRemindedAt: null });
+      continue;
+    }
+    const fundBy = new Date(user.collectorFundBy);
+    if (fundBy <= now) {
+      if ((await endUnfunded(user, now)).unfunded) result.ended += 1;
+      continue;
+    }
+    const left = Math.ceil((fundBy.getTime() - now.getTime()) / DAY);
+    if (left > env.TERMS_COUNTDOWN_DAYS) continue;
+    // Once a day.
+    if (user.collectorFundRemindedAt && now.getTime() - new Date(user.collectorFundRemindedAt).getTime() < 20 * 60 * 60 * 1000) continue;
+    await db.users.update(user.id, { collectorFundRemindedAt: now });
+    const needed = env.COLLECTOR_MIN_WALLET_CENTS - user.walletCents;
+    const body = `${left} day${left === 1 ? '' : 's'} left to fund your Collector minimum: top up ${formatPennies(needed)} by ${formatDay(fundBy)}, or you return to Explorer.`;
+    push.notify(user.id, { category: 'membership', title: `Collector: ${left} day${left === 1 ? '' : 's'} left`, body, data: { screen: 'Membership' } });
+    try {
+      await sendMail({
+        to: user.email,
+        subject: `Collector: ${left} day${left === 1 ? '' : 's'} left to fund your minimum`,
+        text: [`Hello ${user.name || 'there'},`, '', body, '', 'Papolona'].join('\n'),
+      });
+      result.sent += 1;
+    } catch (err) {
+      result.failed += 1;
+      logger.error(`Collector funding reminder for ${user.id} failed`, err.message);
+    }
+  }
+  return result;
 }
 
 /** Settles every Collector whose period has run out (run by the dispatcher). Resolves to { allocated, forfeited }. */
@@ -190,4 +257,4 @@ async function remindDue(now = new Date()) {
   return result;
 }
 
-module.exports = { settle, settleDue, remindDue, affordable, neededFor, buyAtStart };
+module.exports = { settle, settleDue, remindDue, endUnfunded, remindFunding, affordable, neededFor, buyAtStart };

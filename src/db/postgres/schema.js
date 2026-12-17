@@ -96,6 +96,20 @@ const users = pgTable(
     collectorReminderFor: at('collector_reminder_for'),
     // When the user last lost Collector for failing its terms: rejoining then needs an NFT bought at once.
     collectorLapsedAt: at('collector_lapsed_at'),
+    // A Collector who chose it without the minimum has until then to fund it (null once funded); the
+    // countdown day they were last reminded on, so each of the last days is reminded once.
+    collectorFundBy: at('collector_fund_by'),
+    collectorFundRemindedAt: at('collector_fund_reminded_at'),
+    // When a full Creator last lost Creator for missing a conversion: their next non-practice reading,
+    // with the minimum balance, makes them a Creator again.
+    creatorLapsedAt: at('creator_lapsed_at'),
+    // The Explorer's Level 1 deadline they were last reminded on (each of the last days once).
+    explorerRemindedAt: at('explorer_reminded_at'),
+    // When the apprenticeship's clock started (null: at sign-up). Singles and Twins not done within
+    // APPRENTICE_DAYS of it start again from zero, which restarts it.
+    apprenticeStartedAt: at('apprentice_started_at'),
+    // When an inactive apprentice was last advised to start again (see reminders).
+    apprenticeInactiveRemindedAt: at('apprentice_inactive_reminded_at'),
     // Creative Investor until then (see creativeInvestor.js); null if never. The end the user was last
     // reminded of, so each end is reminded once.
     creativeInvestorUntil: at('creative_investor_until'),

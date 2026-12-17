@@ -44,8 +44,10 @@ const CONVERSION_PRICE_CENTS = { 3: 9000, 6: 18000, 12: 54000, 24: 216000 };
 const conversionPrice = (length) =>
   CONVERSION_PRICE_CENTS[length] ? { amountCents: CONVERSION_PRICE_CENTS[length], currency: PENNIES } : null;
 const LENGTHS = OPTIONS.map((o) => o.length);
-// Explorers may read singles, twins and Level 1 (3) only; Creators and Collectors any length.
+// Explorers may read singles, twins and Level 1 (3) only; full Creators any length. Collectors may make
+// practice readings (singles and twins), if they wish: nothing they can convert.
 const EXPLORER_LENGTHS = [1, 2, 3];
+const COLLECTOR_LENGTHS = [1, 2];
 // A Creative Investor can do everything: never limited as an Explorer or a provisional Creator.
 const isExplorer = (user) => user.membershipType === 'explorer' && !isCreativeInvestor(user);
 /**
@@ -54,19 +56,25 @@ const isExplorer = (user) => user.membershipType === 'explorer' && !isCreativeIn
  */
 const isProvisionalCreator = (user) =>
   user.membershipType === 'creator' && !user.creatorConfirmedAt && !isCreativeInvestor(user);
-/**
- * Whether the user may do readings: everyone but Collectors, whose membership is for buying NFTs. A
- * Collector who is also a Creative Investor reads like everyone else.
- */
-const canRead = (user) =>
-  !(user.status === 'member' && user.membershipType === 'collector' && !isCreativeInvestor(user));
+/** A Collector (not a Creative Investor): their readings are practice only. */
+const isCollectorOnly = (user) =>
+  user.status === 'member' && user.membershipType === 'collector' && !isCreativeInvestor(user);
+/** Whether the user may do readings: everyone (a Collector's are practice: Singles and Twins). */
+const canRead = () => true;
 const COLLECTORS_DONT_READ = () =>
   ApiError.forbidden(
     'COLLECTORS_DONT_READ',
-    'Readings are not part of the Collector membership. Switch to Explorer or Creator to read.',
+    'As a Collector you may make practice readings (Singles and Twins). Switch to Explorer or Creator for the levels.',
+  );
+/** Explorers buy no other member's work (NFTs, editions, offers): they upgrade first. */
+const EXPLORERS_CANNOT_BUY = () =>
+  ApiError.forbidden(
+    'EXPLORERS_CANNOT_BUY',
+    "Explorers can't buy other members' art. Upgrade to Creator or Collector to buy.",
   );
 /** The series lengths this member may start. */
-const allowedLengths = (user) => (isExplorer(user) || isProvisionalCreator(user) ? EXPLORER_LENGTHS : LENGTHS);
+const allowedLengths = (user) =>
+  isCollectorOnly(user) ? COLLECTOR_LENGTHS : isExplorer(user) || isProvisionalCreator(user) ? EXPLORER_LENGTHS : LENGTHS;
 const optionFor = (length) => OPTIONS.find((o) => o.length === length);
 
 // The demo butterfly artworks bundled in the app (assets/collection/butterflies), for every series.
@@ -256,17 +264,38 @@ async function list(userId) {
   );
 }
 
+/**
+ * A full Creator who lost Creator for missing a conversion is a Creator again as they start a new
+ * non-practice series (Level 1 to 4) with the minimum balance. Resolves to the user as they now are, and
+ * whether they rejoined.
+ */
+async function rejoinLapsedCreator(user, option, now) {
+  if (!user.creatorLapsedAt || user.membershipType !== 'explorer' || !option.nftEligible) return { user, rejoined: false };
+  if ((user.walletCents ?? 0) < env.CREATOR_MIN_WALLET_CENTS) return { user, rejoined: false };
+  await db.users.setMembershipType(user.id, 'creator', now);
+  await db.users.update(user.id, { creatorLapsedAt: null });
+  require('../push/push.service').notify(user.id, {
+    category: 'membership',
+    title: 'You are a Creator again',
+    body: `Your new ${option.label} series makes you a full Creator again. Convert a series into an NFT every ${env.STANDING_PERIOD_DAYS} days to keep it.`,
+    data: { screen: 'Membership' },
+  });
+  return { user: await db.users.findById(user.id), rejoined: true };
+}
+
 /** Starts a series of `length` readings. Members only, one at a time. */
 async function start(signedIn, { length }, now = new Date()) {
   // A Creator or Collector who missed their terms is an Explorer from here on.
-  const { user } = await standing.enforce(signedIn, now);
-  if (user.status !== 'member') {
+  const enforced = (await standing.enforce(signedIn, now)).user;
+  if (enforced.status !== 'member') {
     throw ApiError.forbidden('MEMBERSHIP_REQUIRED', 'Finish probation and join the collective to start a series.');
   }
-  if (!canRead(user)) throw COLLECTORS_DONT_READ();
   const option = optionFor(length);
   if (!option) throw ApiError.badRequest('INVALID_SERIES_LENGTH', `Choose ${LENGTHS.join(', ')} readings.`);
+  // A lapsed full Creator with the minimum is a Creator again with this series.
+  const { user } = await rejoinLapsedCreator(enforced, option, now);
   if (!allowedLengths(user).includes(length)) {
+    if (isCollectorOnly(user)) throw COLLECTORS_DONT_READ();
     throw ApiError.forbidden(
       'LEVEL_NOT_ALLOWED',
       isProvisionalCreator(user)
@@ -310,10 +339,42 @@ const create = (user, option, now) =>
 const APPRENTICE_LENGTHS = { single: 1, twin: 2, level1: 3 };
 const DAY = 24 * HOUR;
 
+/** When the apprentice's clock started: their last restart, else sign-up. */
+const apprenticeSince = (user, now) => new Date(user.apprenticeStartedAt ?? user.createdAt ?? now);
+
+/** An apprentice's last activity: their latest reading, or when their apprenticeship (re)started. */
+const lastApprenticeActivity = (user, lastDrawAt, now = new Date()) =>
+  new Date(Math.max(apprenticeSince(user, now).getTime(), lastDrawAt ? new Date(lastDrawAt).getTime() : 0));
+
+/**
+ * Restarts the apprenticeship of an apprentice whose Singles and Twins were not done within APPRENTICE_DAYS:
+ * they count from zero again from `now`, and are told so. Resolves to the user as they now are.
+ */
+async function restartLateApprenticeship(user, now) {
+  if (!(await db.users.restartApprenticeship(user.id, user.apprenticeStartedAt, now))) {
+    return (await db.users.findById(user.id)) ?? user;
+  }
+  const body = `Your ${env.APPRENTICE_SINGLES} Singles and ${env.APPRENTICE_TWINS} Twins were not done within ${env.APPRENTICE_DAYS} days, so your apprenticeship starts again from zero today.`;
+  require('../push/push.service').notify(user.id, {
+    category: 'membership',
+    title: 'Your apprenticeship starts again',
+    body,
+    data: { screen: 'Home' },
+  });
+  const { sendMail } = require('../../utils/mailer');
+  sendMail({
+    to: user.email,
+    subject: 'Your Papolona apprenticeship starts again',
+    text: [`Hello ${user.name || 'there'},`, '', body, '', `You have ${env.APPRENTICE_DAYS} days from today to complete them.`, '', 'Papolona'].join('\n'),
+  }).catch(() => {});
+  return { ...user, apprenticeStartedAt: now };
+}
+
 /**
  * The apprenticeship (probation), in stages:
- * - 'single', then 'twin': APPRENTICE_SINGLES Single series completed, then APPRENTICE_TWINS Twins, ideally
- *   within APPRENTICE_DAYS of sign-up (a target: past it practiceLate is true, nothing resets).
+ * - 'single', then 'twin': APPRENTICE_SINGLES Single series completed, then APPRENTICE_TWINS Twins, within
+ *   APPRENTICE_DAYS of starting (sign-up, or the last restart). Not done by then, the apprenticeship starts
+ *   again from zero (see restartLateApprenticeship); only series completed since the start count.
  * - 'questionnaire': the opening questionnaire, answered now rather than at sign-up (no clues until then).
  * - 'level1': one Level 1 series (three readings) completed, every reading approved.
  * - 'complete': they choose a membership (the graduation email goes out as they join). A Creator then
@@ -321,23 +382,34 @@ const DAY = 24 * HOUR;
  * Each clue an apprentice draws goes into their open Single, Twin or Level 1, or starts the next (see
  * seriesForNewDraw). A reading that fails, or runs out of time, fails its series, which then starts over; a
  * contest that passes the reading restores it. Resolves to { stage, singlesDone, singlesRequired, twinsDone,
- * twinsRequired, practiceDays, practiceEndsAt, practiceLate, questionnaireDone, level1Done, current,
- * complete }, where current is the series in progress ({ id, length, label, readingsDone }) or null.
+ * twinsRequired, practiceDays, practiceStartedAt, practiceEndsAt, practiceLate, restarted,
+ * questionnaireDone, level1Done, current, complete }, where current is the series in progress
+ * ({ id, length, label, readingsDone }) or null, and restarted says this call started it again.
  */
-async function apprenticeship(user, now = new Date()) {
+async function apprenticeship(signedIn, now = new Date()) {
+  let user = signedIn;
   const isMember = user.status === 'member';
-  const [done, active] = await Promise.all([
-    db.series.countCompletedByLength(user.id),
-    isMember ? null : findActive(user.id, now),
-  ]);
+  const countSince = async () => {
+    const done = await db.series.countCompletedByLength(user.id, isMember ? null : apprenticeSince(user, now));
+    const singles = Math.min(done[1] ?? 0, env.APPRENTICE_SINGLES);
+    const twins = Math.min(done[2] ?? 0, env.APPRENTICE_TWINS);
+    return { done, singles, twins, practiceDone: singles >= env.APPRENTICE_SINGLES && twins >= env.APPRENTICE_TWINS };
+  };
+  let counts = await countSince();
+  const endsAt = () => new Date(apprenticeSince(user, now).getTime() + env.APPRENTICE_DAYS * DAY);
+  // Not done in time: back to zero.
+  let restarted = false;
+  if (!isMember && !counts.practiceDone && now > endsAt()) {
+    user = await restartLateApprenticeship(user, now);
+    restarted = true;
+    counts = await countSince();
+  }
+  const { done, singles: singlesDone, twins: twinsDone } = counts;
+  const active = isMember ? null : await findActive(user.id, now);
   const singlesRequired = env.APPRENTICE_SINGLES;
   const twinsRequired = env.APPRENTICE_TWINS;
-  const singlesDone = Math.min(done[1] ?? 0, singlesRequired);
-  const twinsDone = Math.min(done[2] ?? 0, twinsRequired);
-  const practiceDone = singlesDone >= singlesRequired && twinsDone >= twinsRequired;
   const questionnaireDone = Boolean(user.questionnaireSubmission);
   const level1Done = (done[3] ?? 0) >= 1;
-  const practiceEndsAt = new Date(new Date(user.createdAt ?? now).getTime() + env.APPRENTICE_DAYS * DAY);
   let stage = 'complete';
   if (!isMember) {
     if (singlesDone < singlesRequired) stage = 'single';
@@ -356,8 +428,11 @@ async function apprenticeship(user, now = new Date()) {
     twinsDone,
     twinsRequired,
     practiceDays: env.APPRENTICE_DAYS,
-    practiceEndsAt,
-    practiceLate: !isMember && !practiceDone && now > practiceEndsAt,
+    practiceStartedAt: apprenticeSince(user, now),
+    practiceEndsAt: endsAt(),
+    // Kept for app builds that flag a late apprenticeship: it restarts instead now, so never late.
+    practiceLate: false,
+    restarted,
     questionnaireDone,
     level1Done,
     current,
@@ -552,7 +627,9 @@ module.exports = {
   allowedLengths,
   canRead,
   COLLECTORS_DONT_READ,
+  EXPLORERS_CANNOT_BUY,
   isExplorer,
+  isCollectorOnly,
   isProvisionalCreator,
   ARTWORK_KEYS,
   NO_ARTWORK,
@@ -571,6 +648,7 @@ module.exports = {
   list,
   start,
   apprenticeship,
+  lastApprenticeActivity,
   seriesForNewDraw,
   recordDraw,
   onJudged,

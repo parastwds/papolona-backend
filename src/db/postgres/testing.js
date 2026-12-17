@@ -98,6 +98,15 @@ module.exports = {
       .where(eq(users.id, userId));
   },
 
+  /** Moves the completion of all the user's series back `days` days. */
+  async backdateCompletedSeries(userId, days) {
+    assertTest();
+    await db()
+      .update(nftSeries)
+      .set({ completedAt: new Date(Date.now() - days * 24 * 60 * 60 * 1000) })
+      .where(eq(nftSeries.userId, userId));
+  },
+
   /** Gives the user `n` readings the judge passed, without drawing or judging (e.g. to finish probation). */
   async addPassedReadings(userId, n) {
     assertTest();

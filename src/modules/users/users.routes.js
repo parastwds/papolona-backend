@@ -127,6 +127,14 @@ router.get('/me/probation', async (req, res) => {
   res.json({ success: true, data: await usersService.getProbation(req.user) });
 });
 
+/**
+ * POST /users/me/probation/restart — An apprentice starts their apprenticeship again from zero (advised
+ * after a long inactivity): their Singles and Twins count from now. Returns the probation, as GET does.
+ */
+router.post('/me/probation/restart', async (req, res) => {
+  res.json({ success: true, data: await usersService.restartProbation(req.user) });
+});
+
 /** PATCH /users/me — Edit profile: name, bio, country, timezone. Email, phone and password have their own two-step routes. */
 router.patch('/me', validate({ body: profileSchema }), async (req, res) => {
   res.json({ success: true, data: await usersService.updateProfile(req.user, req.body) });

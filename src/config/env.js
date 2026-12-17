@@ -68,12 +68,13 @@ const schema = z.object({
   QRNG_API_KEY: z.string().optional(),
   // There is no limit on readings, but each clue must be interpreted before the next is drawn.
   // The apprenticeship (probation): APPRENTICE_SINGLES Single series completed (each reading passed by the
-  // judge), then APPRENTICE_TWINS Twin series, ideally within APPRENTICE_DAYS of sign-up (a target: past it
-  // the app flags them, nothing resets). Then the questionnaire and one Level 1 series, after which they
-  // choose a membership.
+  // judge), then APPRENTICE_TWINS Twin series, within APPRENTICE_DAYS of starting it: not done by then, they
+  // start again from zero. Then the questionnaire and one Level 1 series, after which they choose a
+  // membership. An apprentice inactive for APPRENTICE_INACTIVE_DAYS is advised to start again.
   APPRENTICE_SINGLES: z.coerce.number().int().nonnegative().default(10),
   APPRENTICE_TWINS: z.coerce.number().int().nonnegative().default(10),
   APPRENTICE_DAYS: z.coerce.number().int().positive().default(28),
+  APPRENTICE_INACTIVE_DAYS: z.coerce.number().int().positive().default(60),
 
   // Membership is free once probation is complete. Members pay only to publish a completed series to
   // the public collective artwork.
@@ -101,7 +102,7 @@ const schema = z.object({
   MEMBERSHIP_CREATOR_CENTS: z.coerce.number().int().nonnegative().default(0),
   // A Creator (provisional or full, not a Creative Investor) keeps at least this many pennies: joining
   // needs it, and no spend may take them below it.
-  CREATOR_MIN_WALLET_CENTS: z.coerce.number().int().nonnegative().default(2500),
+  CREATOR_MIN_WALLET_CENTS: z.coerce.number().int().nonnegative().default(5000),
   MEMBERSHIP_COLLECTOR_CENTS: z.coerce.number().int().nonnegative().default(0),
   MEMBERSHIP_CURRENCY: z.string().length(3).default('EUR'),
   // Papolona pennies (see pennies.service): 1 penny = 1 cent, so the *_CENTS prices above and the
@@ -117,6 +118,8 @@ const schema = z.object({
   PENNY_PACK_CURRENCY: z.string().length(3).default('EUR'),
   // How often a Collector is reminded (by email) that they can start creating too.
   COLLECTOR_NUDGE_DAYS: z.coerce.number().int().positive().default(30),
+  // A Creative Investor keeps at least this many pennies (no spend may take them below it).
+  CREATIVE_INVESTOR_MIN_WALLET_CENTS: z.coerce.number().int().nonnegative().default(100000),
   // Creative Investor: giving at least this much to Papolona within 12 months (in MEMBERSHIP_CURRENCY cents,
   // real money) makes a member one for CREATIVE_INVESTOR_MONTHS; buying Mark Dolamore original art worth as
   // much is confirmed by the team, who grant it. Reminded this many days before it ends.
@@ -125,12 +128,19 @@ const schema = z.object({
   CREATIVE_INVESTOR_REMINDER_DAYS: z.coerce.number().int().positive().default(30),
   // Creators keep their membership by converting a series within each period of this many days, counted
   // from when they chose it; otherwise they return to Explorer. Demo values while no payment method is set up:
-  STANDING_PERIOD_DAYS: z.coerce.number().int().positive().default(60),
+  STANDING_PERIOD_DAYS: z.coerce.number().int().positive().default(30),
+  // Explorers complete a Level 1 series at least once every EXPLORER_PERIOD_DAYS (counted from when they
+  // chose Explorer); they are reminded each of the last TERMS_COUNTDOWN_DAYS days.
+  EXPLORER_PERIOD_DAYS: z.coerce.number().int().positive().default(30),
+  TERMS_COUNTDOWN_DAYS: z.coerce.number().int().positive().default(3),
   // Collectors keep theirs by buying a member's NFT within each period of this many days, and by keeping at
-  // least COLLECTOR_MIN_WALLET_CENTS pennies (no spend may take them below it; joining needs it). Missing
-  // the month means an NFT bought for them at its starting price, or (when their pennies can't cover one)
+  // least COLLECTOR_MIN_WALLET_CENTS pennies (no spend may take them below it). Missing
+  // the period means an NFT bought for them at its starting price, or (when their pennies can't cover one)
   // their pennies donated to Papolona and the membership lost (see membership/collectorTerms.js).
-  COLLECTOR_PERIOD_DAYS: z.coerce.number().int().positive().default(60),
+  COLLECTOR_PERIOD_DAYS: z.coerce.number().int().positive().default(30),
+  // A member who chooses Collector without COLLECTOR_MIN_WALLET_CENTS has this many days to fund it
+  // (counting down each of the last TERMS_COUNTDOWN_DAYS); unfunded by then, they return to Explorer.
+  COLLECTOR_FUND_GRACE_DAYS: z.coerce.number().positive().default(7),
   // A Collector is reminded this many days before their deadline (see membership/collectorTerms.js).
   COLLECTOR_REMINDER_DAYS: z.coerce.number().positive().default(3),
   COLLECTOR_MIN_WALLET_CENTS: z.coerce.number().int().nonnegative().default(100000),
@@ -167,9 +177,6 @@ const schema = z.object({
   // series it was drawn in fails with it. A warning goes out READING_WARNING_MINUTES before the end.
   READING_WINDOW_HOURS: z.coerce.number().positive().default(2),
   READING_WARNING_MINUTES: z.coerce.number().positive().default(15),
-  // At most READINGS_PER_PERIOD clues drawn in any READING_PERIOD_HOURS: the 7th opens 12 hours after the 1st.
-  READINGS_PER_PERIOD: z.coerce.number().int().positive().default(6),
-  READING_PERIOD_HOURS: z.coerce.number().positive().default(12),
 
   // The model that refines journal days and asks reflective questions about them.
   // Claude when ANTHROPIC_API_KEY is set; otherwise Ollama; empty OLLAMA_URL too = insights answer 503.

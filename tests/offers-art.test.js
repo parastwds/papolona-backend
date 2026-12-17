@@ -75,11 +75,7 @@ describe('offers from a member’s gallery', () => {
     const profile = (await api().get(`/api/v1/members/${ada.id}`).set(bearer(grace.token))).body.data;
     expect(profile.myOffers[seriesId]).toMatchObject({ amount: 20000 });
 
-    // Selling is for active members.
-    expect((await api().post(`/api/v1/offers/${received[0].id}/accept`).set(bearer(ada.token))).body.error.code).toBe(
-      'ACTIVE_MEMBERSHIP_REQUIRED',
-    );
-    await makeActive(ada);
+    // Selling is for active members: converting the NFT made Ada one.
     const adaBefore = await wallet(ada);
     expect((await api().post(`/api/v1/offers/${received[0].id}/accept`).set(bearer(grace.token))).status).toBe(404);
     const accepted = await api().post(`/api/v1/offers/${received[0].id}/accept`).set(bearer(ada.token));
@@ -172,5 +168,61 @@ describe('Creator galleries: art sold as editions', () => {
     expect((await api().post(`/api/v1/art/${other.id}/buy`).set(bearer(grace.token))).body.error.code).toBe('ARTWORK_WITHDRAWN');
     const after = (await api().get(`/api/v1/members/${ada.id}`).set(bearer(grace.token))).body.data;
     expect(after.art.map((a) => a.id)).toEqual([artwork.id]);
+  });
+});
+
+describe('Explorers', () => {
+  /** A completed, unconverted Level 1 series for `owner`. */
+  async function level1For(owner) {
+    const now = new Date();
+    const s = await db.series.create(owner.id, {
+      length: 3, rows: 1, cols: 3, rarity: 'common', artworkKey: 'butterfly_01',
+      revealOrder: [0, 1, 2], revealedTiles: [], startedAt: now, deadlineAt: now, lastReadingAt: now,
+    });
+    for (let i = 0; i < 3; i += 1) await db.series.revealNext(s.id, crypto.randomUUID(), now);
+    return s.id;
+  }
+
+  test("can't buy other members' art: no offers, no marketplace, no editions", async () => {
+    const ada = await person('Ada Lovelace', 'creator');
+    const eve = await person('Eve Explorer', 'explorer');
+    await givePennies(eve.id, 50000);
+    const seriesId = await nftFor(ada);
+    const made = await offer(eve, { seriesId, amount: 20000 });
+    expect(made.status).toBe(403);
+    expect(made.body.error.code).toBe('EXPLORERS_CANNOT_BUY');
+    expect((await api().post(`/api/v1/art/${crypto.randomUUID()}/buy`).set(bearer(eve.token))).body.error.code).toBe(
+      'EXPLORERS_CANNOT_BUY',
+    );
+  });
+
+  test("receive an investor's offer on a Level 1, but profit only once a Creator with it converted", async () => {
+    const eve = await person('Eve Explorer', 'explorer');
+    const grace = await person('Grace Hopper', 'collector');
+    const ada = await person('Ada Lovelace', 'creator');
+    await givePennies(grace.id, 20000);
+    await givePennies(ada.id, 20000);
+    const seriesId = await level1For(eve);
+    // An investor sees it on the Explorer's profile; a Creator doesn't, and can't offer on it.
+    const profile = (await api().get(`/api/v1/members/${eve.id}`).set(bearer(grace.token))).body.data;
+    expect(profile.commissionable.map((s) => s.id)).toEqual([seriesId]);
+    expect((await api().get(`/api/v1/members/${eve.id}`).set(bearer(ada.token))).body.data.commissionable).toEqual([]);
+    expect((await offer(ada, { seriesId, amount: 15000 })).status).toBe(404);
+
+    const made = await offer(grace, { seriesId, amount: 15000 });
+    expect(made.status).toBe(201);
+    const { outbox } = require('../src/utils/mailer');
+    expect(outbox.some((m) => m.subject === 'An offer on your Level 1 series')).toBe(true);
+    const [received] = (await offers(eve)).received;
+    // An Explorer can't profit from it yet.
+    const refused = await api().post(`/api/v1/offers/${received.id}/accept`).set(bearer(eve.token));
+    expect(refused.body.error.code).toBe('EXPLORER_CANNOT_PROFIT');
+    // A Creator now: convert it first, then accept.
+    await db.users.setMembershipType(eve.id, 'creator');
+    expect((await api().post(`/api/v1/offers/${received.id}/accept`).set(bearer(eve.token))).body.error.code).toBe('CONVERT_FIRST');
+    await givePennies(eve.id, 9000);
+    expect((await api().post(`/api/v1/series/${seriesId}/convert`).set(bearer(eve.token)).send({})).status).toBe(201);
+    expect((await api().post(`/api/v1/offers/${received.id}/accept`).set(bearer(eve.token))).status).toBe(200);
+    expect((await db.offers.seriesById(seriesId)).userId).toBe(grace.id);
   });
 });
