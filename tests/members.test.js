@@ -50,9 +50,16 @@ describe('member profiles', () => {
     expect(open.nfts).toEqual([]);
     expect((await get(ada, '/access-requests')).body.data.requests).toEqual([]);
 
+    // Ada sees on Grace's profile that Grace can read hers; not the other way round.
+    expect((await get(ada, `/${grace.id}`)).body.data).toMatchObject({ seesMine: true, access: 'none' });
+    expect(open.seesMine).toBe(false);
+
     // Revoked: locked again.
     await api().delete(`/api/v1/members/viewers/${grace.id}`).set(bearer(ada.token));
-    expect((await get(grace, `/${ada.id}`)).body.data).toMatchObject({ access: 'none' });
+    const closed = (await get(grace, `/${ada.id}`)).body.data;
+    expect(closed).toMatchObject({ access: 'none' });
+    expect(closed.readings).toBeUndefined();
+    expect((await get(ada, `/${grace.id}`)).body.data.seesMine).toBe(false);
   });
 
   test('a denied request can be asked again; a member who blocked you is not found', async () => {

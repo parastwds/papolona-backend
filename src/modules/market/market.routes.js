@@ -51,7 +51,7 @@ router.get('/listings/:id', validate({ params: idParams }), async (req, res) => 
 
 /**
  * POST /market/listings — { seriesId, priceCents }: puts one of the user's NFTs up for sale. Active
- * members only. Returns { listing }. 403 NOT_AN_NFT / ACTIVE_MEMBERSHIP_REQUIRED, 400 INVALID_PRICE,
+ * members only. Returns { listing }. 403 LEVEL_ONE_FIRST / ACTIVE_MEMBERSHIP_REQUIRED, 400 INVALID_PRICE,
  * 409 ALREADY_LISTED.
  */
 router.post('/listings', changeLimiter, validate({ body: createSchema }), async (req, res) => {

@@ -136,7 +136,34 @@ async function saveArtwork(buffer, userId) {
   return { publicId: result.public_id, url: result.secure_url, width: result.width, height: result.height };
 }
 
+/** Whether images can be stored (always in tests, where they are kept in memory). */
+const canStore = () => env.NODE_ENV === 'test' || configured;
+
+/** Stores a generated emblem image (a JPEG) as it was made, under its series. Returns { publicId }. */
+async function saveEmblemImage(buffer, seriesId) {
+  const folder = `${env.CLOUDINARY_EMBLEM_FOLDER}/${seriesId}`;
+  if (env.NODE_ENV === 'test') {
+    const publicId = `${folder}/${randomName()}`;
+    uploads.set(publicId, fakeUrl(publicId));
+    return { publicId };
+  }
+  const result = await upload(buffer, { folder });
+  return { publicId: result.public_id };
+}
+
+/**
+ * The HTTPS delivery URL of an emblem image, scaled to `width` pixels and compressed for phones. Always the
+ * same for the same image (no analytics tag, which changes with the library): the app caches by it.
+ */
+const emblemImageUrl = (publicId, width) =>
+  env.NODE_ENV === 'test' || !configured
+    ? fakeUrl(`w_${width}/${publicId}`)
+    : cloudinary.url(publicId, { secure: true, width, crop: 'limit', quality: 'auto', fetch_format: 'auto', urlAnalytics: false });
+
 module.exports = {
+  canStore,
+  saveEmblemImage,
+  emblemImageUrl,
   artFolder,
   artUrl,
   saveArtwork,

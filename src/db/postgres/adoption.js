@@ -1,4 +1,4 @@
-const { and, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or } = require('drizzle-orm');
+const { and, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, notExists, or } = require('drizzle-orm');
 const { db } = require('./connection');
 const { adoptionRequests: R, nftSeries: S, nftListings: L, payments: P, users: U } = require('./schema');
 const { translateDuplicate } = require('./shared');
@@ -8,8 +8,8 @@ const { spendIn, creditIn, pennyPayment } = require('./pennies');
  * Adoption: a completed emblem series (3, 6, 12 or 24 readings) its maker has not converted is protected
  * for a while after it is completed. Then Collectors see its emblems and may adopt it: they ask to see its
  * readings, the owner has a short time to answer, and once they have (or the time is up) the Collector
- * pays its conversion fee and the series becomes their NFT. Its maker stays its creator and earns a
- * founder's royalty when it sells later (see royaltyIn).
+ * pays its conversion fee and the series becomes their NFT. Its maker stays its creator. A series its maker
+ * has put up for auction is not adopted: it is bought there, or (parked unsold) by an offer.
  */
 
 const EMBLEM_LENGTHS = [3, 6, 12, 24];
@@ -27,7 +27,16 @@ const toRequest = (row) =>
     createdAt: row.createdAt,
   };
 
-/** A series open to adoption: completed, unconverted, still its maker's, and protected no more. */
+// Neither up for auction nor parked after one.
+const notAuctioned = () =>
+  notExists(
+    db()
+      .select({ id: L.id })
+      .from(L)
+      .where(and(eq(L.seriesId, S.id), inArray(L.status, ['active', 'parked']))),
+  );
+
+/** A series open to adoption: completed, unconverted, still its maker's, not auctioned, protected no more. */
 const adoptable = (protectedBefore) =>
   and(
     eq(S.status, 'completed'),
@@ -36,22 +45,10 @@ const adoptable = (protectedBefore) =>
     isNotNull(S.completedAt),
     lte(S.completedAt, protectedBefore),
     or(isNull(S.creatorId), eq(S.creatorId, S.userId)),
+    notAuctioned(),
   );
 
 const withOwner = { series: S, ownerId: U.id, ownerName: U.name };
-
-/**
- * The founder's royalty on a sale of `series` for `price` pennies, within `tx`: `percent` of it goes to
- * the series' maker when the series was adopted and the maker is not the seller. Resolves to the
- * pennies paid (0 when none).
- */
-async function royaltyIn(tx, series, price, sellerId, percent, refId, now) {
-  if (!series?.adoptedAt || !series.creatorId || series.creatorId === sellerId || !percent) return 0;
-  const royalty = Math.floor((price * percent) / 100);
-  if (royalty <= 0) return 0;
-  const paid = await creditIn(tx, series.creatorId, royalty, 'royalty', refId, now);
-  return paid === null ? 0 : royalty;
-}
 
 const adoption = {
   /**
@@ -126,7 +123,7 @@ const adoption = {
       .from(R)
       .innerJoin(S, eq(S.id, R.seriesId))
       .innerJoin(U, eq(U.id, R.collectorId))
-      .where(and(eq(R.ownerId, ownerId), eq(R.status, 'pending'), gt(R.expiresAt, now), eq(S.userId, ownerId)))
+      .where(and(eq(R.ownerId, ownerId), eq(R.status, 'pending'), gt(R.expiresAt, now), eq(S.userId, ownerId), notAuctioned()))
       .orderBy(desc(R.createdAt));
     return rows.map((r) => ({
       ...toRequest(r.request),
@@ -147,10 +144,10 @@ const adoption = {
 
   /**
    * The Collector adopts the series: pays its conversion fee (`price` pennies; 402 when short) and it
-   * becomes their NFT. Only once their request was answered or ran out. Resolves to
-   * { series, payment, ownerId }, or { error: 'NOT_ADOPTABLE' | 'NO_REQUEST' | 'WAITING' }.
+   * becomes their NFT; `ownerShareCents` of the fee goes to its owner. Only once their request was answered
+   * or ran out. Resolves to { series, payment, ownerId }, or { error: 'NOT_ADOPTABLE' | 'NO_REQUEST' | 'WAITING' }.
    */
-  async adopt(collectorId, seriesId, { price, protectedBefore }, now = new Date()) {
+  async adopt(collectorId, seriesId, { price, protectedBefore, ownerShareCents = 0 }, now = new Date()) {
     return db().transaction(async (tx) => {
       const [series] = await tx
         .select()
@@ -158,6 +155,13 @@ const adoption = {
         .where(and(eq(S.id, seriesId), ne(S.userId, collectorId), adoptable(protectedBefore)))
         .for('update');
       if (!series) return { error: 'NOT_ADOPTABLE' };
+      // Asked again now that the series is locked: it may have gone up for auction while this waited.
+      const [auctioned] = await tx
+        .select({ id: L.id })
+        .from(L)
+        .where(and(eq(L.seriesId, seriesId), inArray(L.status, ['active', 'parked'])))
+        .limit(1);
+      if (auctioned) return { error: 'NOT_ADOPTABLE' };
       const [request] = await tx
         .select()
         .from(R)
@@ -172,6 +176,7 @@ const adoption = {
         .returning();
       // Short of pennies, this throws and nothing changes hands.
       await spendIn(tx, collectorId, price, 'adoption', seriesId, now);
+      if (ownerShareCents > 0) await creditIn(tx, series.userId, ownerShareCents, 'conversion_share', seriesId, now);
       const [moved] = await tx
         .update(S)
         .set({
@@ -213,6 +218,7 @@ const adoption = {
           isNull(S.convertedAt),
           isNull(S.protectionRemindedAt),
           or(isNull(S.creatorId), eq(S.creatorId, S.userId)),
+          notAuctioned(),
           gt(S.completedAt, protectedBefore),
           lte(S.completedAt, endsBefore),
           eq(U.status, 'member'),
@@ -231,6 +237,16 @@ const adoption = {
     return rows.length > 0;
   },
 
+  /** Whether the series was put up for auction: it is in one now, or parked after one. */
+  async isAuctioned(seriesId) {
+    const [row] = await db()
+      .select({ id: L.id })
+      .from(L)
+      .where(and(eq(L.seriesId, seriesId), inArray(L.status, ['active', 'parked'])))
+      .limit(1);
+    return Boolean(row);
+  },
+
   /** Whether the series is up for sale now (its readings are then open to all). */
   async isListed(seriesId) {
     const [row] = await db()
@@ -241,4 +257,4 @@ const adoption = {
   },
 };
 
-module.exports = { adoption, royaltyIn };
+module.exports = { adoption, };

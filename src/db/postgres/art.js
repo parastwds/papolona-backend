@@ -4,8 +4,9 @@ const { creatorArtworks: A, artworkEditions: E, payments: P, users: U } = requir
 const { spendIn, creditIn, pennyPayment } = require('./pennies');
 
 /**
- * Creators' own artworks, sold as numbered editions in pennies. Buying takes the next number under a row
- * lock, so two buyers never get the same edition and an edition never sells past its size.
+ * Creators' own artworks, sold in pennies. Buying is under a row lock, so an artwork never sells more
+ * copies than it has. An artwork_editions row is a copy someone owns (artworks were once sold as numbered
+ * editions; those sold then stay with their buyers).
  */
 
 const toArtwork = (row) =>
@@ -91,17 +92,17 @@ const art = {
   },
 
   /**
-   * Buys the next edition: the buyer pays in pennies (402 when short), the Creator gets them less
-   * Papolona's fee. Resolves to { edition, payment }, or { error: 'SOLD_OUT' | 'WITHDRAWN' | 'OWN' }.
+   * Buys an artwork of which `copies` are sold in all: the buyer pays in pennies (402 when short), the
+   * Creator gets them less Papolona's fee. Resolves to { edition, payment }, or { error: 'SOLD_OUT' | 'WITHDRAWN' | 'OWN' }.
    */
-  async buyEdition(buyerId, artworkId, { feePercent }, now = new Date()) {
+  async buyEdition(buyerId, artworkId, { feePercent, copies }, now = new Date()) {
     return db().transaction(async (tx) => {
       const [artwork] = await tx.select().from(A).where(eq(A.id, artworkId)).for('update');
       if (!artwork) return null;
       if (artwork.creatorId === buyerId) return { error: 'OWN' };
       if (artwork.status !== 'published') return { error: 'WITHDRAWN' };
       const [{ n }] = await tx.select({ n: count() }).from(E).where(eq(E.artworkId, artworkId));
-      if (Number(n) >= artwork.editionSize) return { error: 'SOLD_OUT' };
+      if (Number(n) >= copies) return { error: 'SOLD_OUT' };
       const [paid] = await tx
         .insert(P)
         .values({ userId: buyerId, purpose: 'art_edition', status: 'succeeded', createdAt: now, ...pennyPayment(artwork.priceCents) })
@@ -119,7 +120,7 @@ const art = {
     });
   },
 
-  /** The Creator withdraws an artwork: no more editions sell. Resolves to it, or null when not theirs. */
+  /** The Creator withdraws an artwork: it is no longer for sale. Resolves to it, or null when not theirs. */
   async withdraw(creatorId, id, now = new Date()) {
     const [row] = await db()
       .update(A)

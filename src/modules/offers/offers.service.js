@@ -9,6 +9,7 @@ const membership = require('../membership/membership.service');
 const series = require('../series/series.service');
 const standing = require('../membership/standing');
 const push = require('../push/push.service');
+const dutch = require('../market/dutch');
 const { isCreativeInvestor } = require('../membership/creativeInvestor');
 
 /**
@@ -16,7 +17,8 @@ const { isCreativeInvestor } = require('../membership/creativeInvestor');
  * has let them, or when the NFT is public on the collective artwork). An offer holds the buyer's pennies
  * until the owner accepts it (the NFT changes hands, the owner gets the pennies less Papolona's
  * MARKET_FEE_PERCENT) or declines it, or the buyer withdraws it. An NFT on the marketplace takes no offers:
- * it is bought there; putting it up for sale cancels its offers. Like any sale, accepting is for active
+ * it is bought there; putting it up for sale cancels its offers. A series auctioned unconverted and parked
+ * without a buyer takes offers too, of at least the auction's floor: accepting one makes it an NFT. Like any sale, accepting is for active
  * members who can profit (not Explorers).
  */
 
@@ -63,6 +65,14 @@ async function isCommissionable(s, buyer, now = new Date()) {
   return Boolean(owner) && series.isExplorer(owner);
 }
 
+/** An unconverted series that went through an auction without a buyer, whose owner can sell it. */
+async function isParked(s) {
+  if (s.convertedAt || s.status !== 'completed') return false;
+  if (!(await db.market.parkedAmong([s.id])).has(s.id)) return false;
+  const owner = await db.users.findById(s.userId);
+  return Boolean(owner) && !series.isExplorer(owner);
+}
+
 const isInvestor = (user, now = new Date()) =>
   isCreativeInvestor(user, now) || (user.status === 'member' && user.membershipType === 'collector');
 
@@ -75,7 +85,9 @@ async function make(buyer, { seriesId, amount, message = '' }, now = new Date())
   const nft = await db.offers.seriesById(seriesId);
   if (!nft) throw ApiError.notFound('NFT_NOT_FOUND', 'NFT not found.');
   if (nft.userId === buyer.id) throw ApiError.conflict('OWN_NFT', 'This NFT is already yours.');
-  if (!nft.convertedAt && !(await isCommissionable(nft, buyer, now))) {
+  // Auctioned unconverted without a buyer: offers start at the auction's floor.
+  const parked = await isParked(nft);
+  if (!nft.convertedAt && !parked && !(await isCommissionable(nft, buyer, now))) {
     throw ApiError.notFound('NFT_NOT_FOUND', 'NFT not found.');
   }
   const blocks = await db.dms.blocksBetween(buyer.id, nft.userId);
@@ -87,6 +99,14 @@ async function make(buyer, { seriesId, amount, message = '' }, now = new Date())
   }
   if (!Number.isInteger(amount) || amount < MIN_OFFER || amount > MAX_OFFER) {
     throw ApiError.badRequest('INVALID_AMOUNT', 'Offer between 100 and 10,000,000 pennies.');
+  }
+  if (parked) {
+    const { floorCents } = dutch.pricesFor(series.conversionPrice(nft.length).amountCents);
+    if (amount < floorCents) {
+      throw ApiError.badRequest('BELOW_MINIMUM_OFFER', `Offer at least ${floorCents.toLocaleString('en-US')} pennies for this level.`, {
+        minOfferCents: floorCents,
+      });
+    }
   }
   let offer;
   try {
@@ -101,8 +121,8 @@ async function make(buyer, { seriesId, amount, message = '' }, now = new Date())
     throw err;
   }
   // An Explorer's Level 1: they may accept once they are a Creator and have converted it.
-  const what = nft.convertedAt ? 'NFT' : 'Level 1 series';
-  const upgrade = nft.convertedAt ? '' : ' To accept it, upgrade to Creator and convert the series into an NFT.';
+  const what = nft.convertedAt ? 'NFT' : parked ? 'series' : 'Level 1 series';
+  const upgrade = nft.convertedAt ? '' : parked ? ' Accepting turns it into an NFT, at no cost to you.' : ' To accept it, upgrade to Creator and convert the series into an NFT.';
   push.notify(nft.userId, {
     category: 'market',
     title: `${publicName(buyer.name)} offers ${amount.toLocaleString('en-US')} pennies for your ${what}`,
@@ -143,7 +163,7 @@ async function accept(signedIn, id, now = new Date()) {
     );
   }
   const nft = await db.offers.seriesById(offer.seriesId);
-  if (nft && nft.userId === user.id && !nft.convertedAt) {
+  if (nft && nft.userId === user.id && !nft.convertedAt && !(await isParked(nft))) {
     throw ApiError.conflict('CONVERT_FIRST', 'Convert this series into an NFT first, then accept the offer.');
   }
   if (!(await membership.activeStatus(user, now)).isActive) {
@@ -152,10 +172,13 @@ async function accept(signedIn, id, now = new Date()) {
       'Only active members can sell: convert an NFT you made to become active.',
     );
   }
-  const result = await db.offers.accept(user.id, id, { feePercent: env.MARKET_FEE_PERCENT, royaltyPercent: env.FOUNDER_ROYALTY_PERCENT }, now);
+  const result = await db.offers.accept(user.id, id, { feePercent: env.MARKET_FEE_PERCENT }, now);
   if (!result) throw ApiError.conflict('OFFER_CLOSED', 'This offer is no longer waiting.');
   if (result.error === 'LISTED') {
     throw ApiError.conflict('LISTED_FOR_SALE', 'This NFT is for sale on the marketplace: take it off sale first.');
+  }
+  if (result.error === 'NOT_CONVERTED') {
+    throw ApiError.conflict('CONVERT_FIRST', 'Convert this series into an NFT first, then accept the offer.');
   }
   if (result.error === 'NOT_OWNED') throw ApiError.conflict('NOT_YOURS', 'This NFT is no longer yours.');
   push.notify(offer.buyerId, {

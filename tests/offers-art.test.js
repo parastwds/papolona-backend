@@ -116,7 +116,7 @@ describe('offers from a member’s gallery', () => {
   });
 });
 
-describe('Creator galleries: art sold as editions', () => {
+describe('Creator galleries: art sold as one copy', () => {
   const upload = (p) => api().post('/api/v1/art/images').set(bearer(p.token)).attach('image', PNG, 'art.png');
   const create = (p, body) => api().post('/api/v1/art').set(bearer(p.token)).send(body);
 
@@ -127,7 +127,7 @@ describe('Creator galleries: art sold as editions', () => {
     expect((await upload(collector)).status).toBe(403);
   });
 
-  test('anyone buys the next edition in pennies, until it sells out or is withdrawn', async () => {
+  test('one member buys it in pennies; then it is sold, unless it is withdrawn first', async () => {
     const ada = await person('Ada Lovelace', 'creator');
     await db.testing.confirmCreator(ada.id);
     const image = (await upload(ada)).body.data.image;
@@ -136,12 +136,12 @@ describe('Creator galleries: art sold as editions', () => {
     expect((await create(ada, { title: 'Prism', priceCents: 5000, image: { publicId: 'papolona/art/someone/x' } })).body.error.code).toBe(
       'INVALID_IMAGE',
     );
-    // Every edition is 10 copies.
-    expect((await create(ada, { title: 'Prism', priceCents: 5000, editionSize: 2, image })).body.error.code).toBe('INVALID_EDITION');
+    // One copy only.
+    expect((await create(ada, { title: 'Prism', priceCents: 5000, editionSize: 10, image })).body.error.code).toBe('INVALID_EDITION');
     const made = await create(ada, { title: 'Prism', description: 'Oil on canvas.', priceCents: 5000, image });
     expect(made.status).toBe(201);
     const artwork = made.body.data.artwork;
-    expect(artwork).toMatchObject({ title: 'Prism', editionSize: 10, editionsLeft: 10, priceCents: 5000, mine: true, currency: 'PNY' });
+    expect(artwork).toMatchObject({ title: 'Prism', editionSize: 1, editionsLeft: 1, priceCents: 5000, mine: true, currency: 'PNY' });
 
     // On Ada's profile for anyone, without asking to see it.
     const grace = await person('Grace Hopper');
@@ -152,22 +152,31 @@ describe('Creator galleries: art sold as editions', () => {
     expect((await buy(ada)).body.error.code).toBe('OWN_ARTWORK');
     expect((await buy(grace)).status).toBe(402);
     await givePennies(grace.id, 50000);
+    const bob = await person('Bob Kahn');
+    await givePennies(bob.id, 50000);
     const adaBefore = await wallet(ada);
     const first = await buy(grace);
     expect(first.status).toBe(201);
-    expect(first.body.data).toMatchObject({ edition: { number: 1 }, artwork: { editionsLeft: 9, myEditions: [1] } });
+    expect(first.body.data).toMatchObject({ edition: { number: 1 }, artwork: { editionsLeft: 0, myEditions: [1] } });
     expect(await wallet(ada)).toBe(adaBefore + 5000 * (1 - env.MARKET_FEE_PERCENT / 100));
-    for (let n = 2; n <= 10; n += 1) expect((await buy(grace)).body.data.edition.number).toBe(n);
     expect((await buy(grace)).body.error.code).toBe('SOLD_OUT');
+    expect((await buy(bob)).body.error.code).toBe('SOLD_OUT');
+    expect(await wallet(bob)).toBe(51000);
     const mine = (await api().get('/api/v1/art/mine').set(bearer(grace.token))).body.data;
-    expect(mine.editions).toHaveLength(10);
+    expect(mine.editions).toHaveLength(1);
 
-    // Withdrawn: no more editions, and gone from the profile.
+    // An artwork offered as ten copies before: sold once one has sold.
+    const old = await db.art.create({ creatorId: ada.id, title: 'Old', imagePublicId: image.publicId, editionSize: 10, priceCents: 1000 });
+    const buyOld = (p) => api().post(`/api/v1/art/${old.id}/buy`).set(bearer(p.token));
+    const both = await Promise.all([buyOld(bob), buyOld(grace)]);
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+
+    // Withdrawn: no longer for sale, and gone from the profile.
     const other = (await create(ada, { title: 'Second', priceCents: 1000, image })).body.data.artwork;
     await api().delete(`/api/v1/art/${other.id}`).set(bearer(ada.token));
     expect((await api().post(`/api/v1/art/${other.id}/buy`).set(bearer(grace.token))).body.error.code).toBe('ARTWORK_WITHDRAWN');
     const after = (await api().get(`/api/v1/members/${ada.id}`).set(bearer(grace.token))).body.data;
-    expect(after.art.map((a) => a.id)).toEqual([artwork.id]);
+    expect(after.art.map((a) => a.id).sort()).toEqual([artwork.id, old.id].sort());
   });
 });
 

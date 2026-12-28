@@ -260,6 +260,20 @@
       "when": 1797491154399,
       "tag": "0036_membership_terms_30_days",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797661632431,
+      "tag": "0037_conversion_share",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798447870931,
+      "tag": "0038_emblem_images",
+      "breakpoints": true
     }
   ]
 }

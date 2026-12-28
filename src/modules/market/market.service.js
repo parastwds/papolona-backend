@@ -11,18 +11,21 @@ const standing = require('../membership/standing');
 const { isCreativeInvestor } = require('../membership/creativeInvestor');
 const push = require('../push/push.service');
 const dutch = require('./dutch');
+const emblems = require('../emblems/emblems.service');
 
 /**
- * The marketplace: active members sell the NFTs they own (converted emblems, their own or bought).
+ * The marketplace: active members sell the NFTs they own (converted emblems, their own or bought), and
+ * their own completed Level 1 to 4 series without converting them first: an unconverted series becomes an
+ * NFT the moment it is bought, at no extra cost to either side (Papolona's share covers the conversion).
  * Papolona is the seller's agent and offers each NFT to Collectors first:
  * - Collectors' Dutch auction: for AUCTION_COLLECTOR_DAYS (7) after listing, only Collector members (and
  *   Creative Investors) see the NFT. Its price starts at the seller's starting price (at least the floor,
  *   AUCTION_START_MULTIPLE times the conversion price suggested) and drops every AUCTION_STEP_MINUTES to
  *   the floor (AUCTION_FLOOR_MULTIPLE times the conversion price). The first Collector to buy pays the
  *   price at that moment, and the auction ends. See dutch.js.
- * - Parked: with no buyer by then, the listing ends ('parked') and the NFT stays its owner's, unconverted
- *   rights untouched: members can make offers on it from the owner's profile, and the owner can list it
- *   again.
+ * - Parked: with no buyer by then, the listing ends ('parked') and it stays its owner's (a series still
+ *   unconverted): members can make offers on it from the owner's profile (on an unconverted one, at least
+ *   the floor; accepting converts it, see offers), and the owner can list it again.
  * Everything is in Papolona pennies, paid at once. Papolona keeps MARKET_FEE_PERCENT of each sale and the
  * seller's share goes into their wallet. The seller can withdraw a listing at any time.
  * Listings from before the Dutch auction were ascending auctions (bids that each beat the highest, the
@@ -91,7 +94,7 @@ function auctionOf(offer, bids, viewer, now) {
 }
 
 /** A listing for the app: the NFT, its seller's public name, its auction and (for the seller) the split. */
-function toPublicOffer(offer, viewer, bids = null, now = new Date()) {
+function toPublicOffer(offer, viewer, bids = null, now = new Date(), images = []) {
   const mine = offer.sellerId === viewer.id;
   // What it costs now: a Dutch auction's price drops until it is bought.
   const priceCents = dutch.currentPrice(offer, now);
@@ -112,14 +115,17 @@ function toPublicOffer(offer, viewer, bids = null, now = new Date()) {
       sellerProceedsCents: offer.sellerProceedsCents ?? priceCents - feeCents,
       buyer: offer.buyerId ? { id: offer.buyerId, name: publicName(offer.buyerName ?? '') } : null,
     }),
-    series: series.toPublicSeries(offer.series),
+    series: { ...series.toPublicSeries(offer.series), emblems: images },
   };
 }
 
 /** Listings for the app, each with its bids. */
 async function toPublicOffers(offers, viewer, now = new Date()) {
-  const bids = await db.market.bidSummaries(offers.map((o) => o.id));
-  return offers.map((o) => toPublicOffer(o, viewer, bids[o.id] ?? null, now));
+  const [bids, images] = await Promise.all([
+    db.market.bidSummaries(offers.map((o) => o.id)),
+    emblems.bySeries(offers.map((o) => o.series.id)),
+  ]);
+  return offers.map((o) => toPublicOffer(o, viewer, bids[o.id] ?? null, now, images[o.series.id]));
 }
 
 /** Emails the winner and the seller once an auction is settled. A failed email is logged, not thrown. */
@@ -173,15 +179,15 @@ async function settleDueAuctions(now = new Date(), ids = null) {
   for (const parked of await db.market.parkEnded(now)) {
     push.notify(parked.sellerId, {
       category: 'market',
-      title: 'Your NFT is parked',
-      body: 'No Collector bought it during its auction. It stays yours: members can make offers, or you can list it again.',
+      title: 'Your auction ended without a buyer',
+      body: 'No Collector bought it. It stays yours: members can make offers, or you can list it again.',
       data: { screen: 'SeriesDetail', params: { seriesId: parked.seriesId } },
     });
   }
   const due = (await db.market.dueAuctions(now)).filter((d) => !ids || ids.includes(d.id));
   let settled = 0;
   for (const { id } of due) {
-    const result = await db.market.settleAuction(id, { feePercent: env.MARKET_FEE_PERCENT, royaltyPercent: env.FOUNDER_ROYALTY_PERCENT }, now);
+    const result = await db.market.settleAuction(id, { feePercent: env.MARKET_FEE_PERCENT }, now);
     if (!result) continue;
     settled += 1;
     await announceSale(result.listing, result.winnerId);
@@ -237,9 +243,10 @@ async function mine(user, now = new Date()) {
 }
 
 /**
- * Puts one of the user's NFTs up for sale from a starting price of `priceCents`: first as a Collectors'
- * Dutch auction for AUCTION_COLLECTOR_DAYS, its price dropping to the floor, then (unsold) open to all at
- * the floor. Active members only. Resolves to { listing }.
+ * Puts one of the user's NFTs, or a completed series of theirs not converted yet, up for auction from a
+ * starting price of `priceCents`: a Collectors' Dutch auction for AUCTION_COLLECTOR_DAYS, its price dropping
+ * to the floor, then (unsold) parked. Active members only; a provisional Creator converts their first
+ * Level 1 themself. Resolves to { listing }.
  */
 async function create(signedIn, { seriesId, priceCents }, now = new Date()) {
   const { user } = await standing.enforce(signedIn);
@@ -251,7 +258,16 @@ async function create(signedIn, { seriesId, priceCents }, now = new Date()) {
   }
   const owned = await series.ownSeries(user.id, seriesId);
   if (!owned.convertedAt) {
-    throw ApiError.forbidden('NOT_AN_NFT', 'Convert this emblem into an NFT before selling it.');
+    if (owned.status !== 'completed') throw ApiError.conflict('SERIES_NOT_COMPLETED', 'Complete the series first.');
+    if (!series.conversionPrice(owned.length)) {
+      throw ApiError.forbidden('NOT_MINT_ELIGIBLE', 'Only Level 1 to 4 series can be sold.');
+    }
+    if (series.isProvisionalCreator(user)) {
+      throw ApiError.forbidden(
+        'LEVEL_ONE_FIRST',
+        'As a provisional Creator, convert a Level 1 series first: it makes you a full Creator.',
+      );
+    }
   }
   if (!(await membership.activeStatus(user)).isActive) {
     throw ApiError.forbidden(
@@ -284,11 +300,12 @@ async function create(signedIn, { seriesId, priceCents }, now = new Date()) {
       },
       now,
     );
+    if (!listing) throw ApiError.conflict('NOT_YOURS', 'This series is no longer yours.');
     // On the marketplace it is bought there: offers made on it are cancelled and given back.
     await db.offers.cancelPendingFor(seriesId, now);
     return get(user, listing.id, now);
   } catch (err) {
-    if (err instanceof DuplicateError) throw ApiError.conflict('ALREADY_LISTED', 'This NFT is already for sale.');
+    if (err instanceof DuplicateError) throw ApiError.conflict('ALREADY_LISTED', 'This is already for sale.');
     throw err;
   }
 }
@@ -380,7 +397,6 @@ async function buy(signedIn, id, now = new Date()) {
     id,
     {
       feePercent: env.MARKET_FEE_PERCENT,
-      royaltyPercent: env.FOUNDER_ROYALTY_PERCENT,
       priceOf: (listing) => dutch.currentPrice({ ...listing, status: 'active' }, now),
     },
     now,

@@ -41,7 +41,6 @@ function buyAtStart(userId, listing, now) {
     listing.id,
     {
       feePercent: env.MARKET_FEE_PERCENT,
-      royaltyPercent: env.FOUNDER_ROYALTY_PERCENT,
       priceOf: (row) => row.startPriceCents,
     },
     now,

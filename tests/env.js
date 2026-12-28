@@ -12,6 +12,8 @@ Object.assign(process.env, {
   RESET_CODE_RESEND_SECONDS: '30',
   LOGIN_MAX_FAILED_ATTEMPTS: '5',
   SMTP_HOST: '',
+  // Never the real one from .env: tests that make emblem images use a fake generator.
+  OPENAI_API_KEY: '',
   // Tests give Collectors small balances; the Collector minimum has its own tests (membership.test.js).
   COLLECTOR_MIN_WALLET_CENTS: '0',
   CREATOR_MIN_WALLET_CENTS: '0',

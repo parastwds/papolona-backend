@@ -277,7 +277,8 @@ Object.assign(series, {
   /**
    * Converts the user's completed series into an NFT, recording its payment in the same transaction.
    * `choice` is 'mint' or 'mint_poc'. Resolves to { series, payment }, or null when the series is not the
-   * user's, not completed, or already converted (so a double tap pays once).
+   * user's, not completed, or already converted (so a double tap pays once), or { error: 'LISTED' } while it
+   * is up for auction.
    */
   async convert(userId, id, choice, { price, membershipFee = 0, confirmCreator = false, refCode = null }, now = new Date()) {
     return db().transaction(async (tx) => {
@@ -287,6 +288,11 @@ Object.assign(series, {
         .where(and(eq(S.id, id), eq(S.userId, userId), eq(S.status, 'completed'), isNull(S.convertedAt)))
         .for('update');
       if (!row) return null;
+      const [open] = await tx
+        .select({ id: L.id })
+        .from(L)
+        .where(and(eq(L.seriesId, id), eq(L.status, 'active')));
+      if (open) return { error: 'LISTED' };
       // Paid in pennies: short of them, spendIn throws and nothing here is saved.
       const [paid] = await tx
         .insert(P)

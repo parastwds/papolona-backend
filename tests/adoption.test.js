@@ -12,7 +12,6 @@ afterAll(teardownDB);
 
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
-const ADDRESS = { recipientName: 'Ada', addressLine1: '1 Road', city: 'Pune', postcode: '411001', country: 'India' };
 
 const realFetch = qrng.fetchHexStrings;
 const realChat = judgeAi.llm.chat;
@@ -81,7 +80,7 @@ describe('adoption of unconverted series', () => {
 
     await db.testing.backdateCompletion(series.id, 31 * DAY);
     const list = (await get(grace, '')).body.data;
-    expect(list).toMatchObject({ canAdopt: true, protectionDays: 30, noticeHours: 24, royaltyPercent: 10 });
+    expect(list).toMatchObject({ canAdopt: true, protectionDays: 30, noticeHours: 24, explorerSharePercent: 20 });
     expect(list.items).toHaveLength(1);
     expect(list.items[0]).toMatchObject({ series: { id: series.id }, maker: { id: ada.id, name: 'Ada L.' } });
     // On the maker's profile, for anyone, without their access.
@@ -203,28 +202,71 @@ describe('adoption of unconverted series', () => {
     expect((await db.series.findById(ada.id, second.id)).convertedAt).not.toBeNull();
   });
 
-  test('the maker earns a founder’s royalty when an adopted series sells', async () => {
+  /** Grace adopts `series` once its notice has run out, its protection over. */
+  async function adoptAfterNotice(grace, series) {
+    await db.testing.backdateCompletion(series.id, 31 * DAY);
+    expect((await post(grace, `/${series.id}/request`)).status).toBe(201);
+    await db.testing.backdateAdoptionRequests(series.id, env.ADOPTION_NOTICE_HOURS * HOUR + 1000);
+    return post(grace, `/${series.id}/adopt`);
+  }
+
+  test('an Explorer gets 20% of the fee when a Collector converts their Level 1, and nothing from later sales', async () => {
     const ada = await person('Ada Lovelace', 'explorer');
     const grace = await person('Grace Hopper', 'collector');
     const bob = await person('Bob Kahn', 'collector');
     const series = await levelOne(ada);
-    await db.testing.backdateCompletion(series.id, 31 * DAY);
-    await post(grace, `/${series.id}/request`);
-    await db.testing.backdateAdoptionRequests(series.id, env.ADOPTION_NOTICE_HOURS * HOUR + 1000);
-    await givePennies(grace.id, 9000 + 16500);
-    expect((await post(grace, `/${series.id}/adopt`)).status).toBe(200);
+    expect((await get(grace, `/${series.id}`)).body.data).toMatchObject({ ownerShareCents: 1800, explorerSharePercent: 20 });
+    const [adaFirst, graceFirst] = [await wallet(ada), await wallet(grace)];
+    push.outbox.length = 0;
+    expect((await adoptAfterNotice(grace, series)).status).toBe(200);
+    // The Collector pays the conversion fee as before; the share comes out of it.
+    expect(await wallet(grace)).toBe(graceFirst - 9000);
+    expect(await wallet(ada)).toBe(adaFirst + 1800);
+    expect(push.outbox.some((m) => m.userIds.includes(ada.id) && /1,800 pennies, 20%/.test(m.body))).toBe(true);
+    // Once only.
+    expect((await post(grace, `/${series.id}/adopt`)).status).toBe(409);
+    expect(await wallet(ada)).toBe(adaFirst + 1800);
 
-    // Grace sells it to Bob through an offer.
-    await db.market.orderStone(grace.id, 'stone_triptych', ADDRESS, { amountCents: 16500 });
-    await db.series.publish(grace.id, series.id);
-    await givePennies(bob.id, 20000);
+    // Grace sells it to Bob: half to Grace, nothing to Ada.
     const offer = (await api().post('/api/v1/offers').set(bearer(bob.token)).send({ seriesId: series.id, amount: 20000 })).body.data.offer;
     const [adaBefore, graceBefore] = [await wallet(ada), await wallet(grace)];
     expect((await api().post(`/api/v1/offers/${offer.id}/accept`).set(bearer(grace.token))).status).toBe(200);
-    const fee = (20000 * env.MARKET_FEE_PERCENT) / 100;
-    const royalty = (20000 * env.FOUNDER_ROYALTY_PERCENT) / 100;
-    expect(await wallet(ada)).toBe(adaBefore + royalty);
-    expect(await wallet(grace)).toBe(graceBefore + 20000 - fee - royalty);
+    expect(await wallet(ada)).toBe(adaBefore);
+    expect(await wallet(grace)).toBe(graceBefore + 20000 - (20000 * env.MARKET_FEE_PERCENT) / 100);
+  });
+
+  test('only Explorers get a share: a Creator’s adopted series pays its maker nothing', async () => {
+    const ada = await person('Ada Lovelace', 'creator');
+    const grace = await person('Grace Hopper', 'collector');
+    const series = await levelOne(ada);
+    expect((await get(grace, `/${series.id}`)).body.data.ownerShareCents).toBe(0);
+    const before = await wallet(ada);
+    expect((await adoptAfterNotice(grace, series)).status).toBe(200);
+    expect(await wallet(ada)).toBe(before);
+  });
+
+  test('a series put up for auction is not adopted, then or once parked', async () => {
+    const ada = await person('Ada Lovelace', 'creator');
+    await db.testing.confirmCreator(ada.id);
+    const grace = await person('Grace Hopper', 'collector');
+    const nft = await levelOne(ada);
+    expect((await api().post(`/api/v1/series/${nft.id}/convert`).set(bearer(ada.token)).send({})).status).toBe(201);
+    const series = await levelOne(ada);
+    await db.testing.backdateCompletion(series.id, 31 * DAY);
+    // Grace has asked already; then Ada puts it up for auction.
+    expect((await post(grace, `/${series.id}/request`)).status).toBe(201);
+    await db.testing.backdateAdoptionRequests(series.id, env.ADOPTION_NOTICE_HOURS * HOUR + 1000);
+    const listed = await api().post('/api/v1/market/listings').set(bearer(ada.token)).send({ seriesId: series.id, priceCents: 36000 });
+    expect(listed.status).toBe(201);
+    const closed = async () => {
+      expect((await post(grace, `/${series.id}/adopt`)).body.error.code).toBe('NOT_ADOPTABLE');
+      expect((await get(grace, '')).body.data.items).toEqual([]);
+      expect((await get(grace, `/${series.id}`)).body.data).toMatchObject({ open: false, canAdopt: false, protectedUntil: null });
+    };
+    await closed();
+    await db.testing.endAuction(listed.body.data.listing.id);
+    await require('../src/modules/market/market.service').settleDueAuctions();
+    await closed();
   });
 
   test('the maker is told once, a few days before protection ends', async () => {

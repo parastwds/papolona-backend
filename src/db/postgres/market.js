@@ -1,10 +1,11 @@
-const { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, max, ne, or } = require('drizzle-orm');
+const { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, max, ne, or, sql } = require('drizzle-orm');
 const { alias } = require('drizzle-orm/pg-core');
 const { db } = require('./connection');
 const { nftBids: Bid, nftListings: L, nftSeries: S, payments: P, stoneOrders: O, users: U } = require('./schema');
 const { translateDuplicate } = require('./shared');
+const { DuplicateError } = require('../errors');
 const { spendIn, creditIn, pennyPayment } = require('./pennies');
-const { royaltyIn } = require('./adoption');
+const { refCodeFor } = require('../../modules/series/refCode');
 
 const toListing = (row) =>
   row && {
@@ -60,6 +61,27 @@ async function highestBid(tx, listingId) {
     .limit(1);
   return row ?? null;
 }
+
+/**
+ * What else changes on a series as it is sold within `tx`: one sold unconverted becomes an NFT, paid for by
+ * the sale (`paymentId`); a series from the apprenticeship takes its seller's own reference code.
+ */
+async function convertedBySale(tx, series, sellerId, paymentId, now) {
+  if (series.convertedAt) return {};
+  const [seller] = await tx.select().from(U).where(eq(U.id, sellerId));
+  return {
+    convertedAt: now,
+    conversionPaymentId: paymentId,
+    mintChoice: 'mint',
+    mintChoiceAt: now,
+    ...(series.refCode === 'AP' && { refCode: refCodeFor(seller, now) }),
+  };
+}
+
+// When a member last converted a series they made: their own conversions, and those by a sale. An adopted
+// series was converted by whoever adopted it.
+const madeConversionAt = (userId) =>
+  sql`(select max(s.converted_at) from nft_series s where s.creator_id = ${userId} and s.adopted_at is null)`;
 
 const market = {
   /**
@@ -193,7 +215,7 @@ const market = {
    * payment, the listing closed with the fee split, the NFT moved to them). Resolves to
    * { listing, payment, series, winnerId }, or null when it is not due (already settled, withdrawn, no bids).
    */
-  async settleAuction(id, { feePercent, royaltyPercent = 0 }, now = new Date()) {
+  async settleAuction(id, { feePercent }, now = new Date()) {
     return db().transaction(async (tx) => {
       const [row] = await tx
         .select()
@@ -215,10 +237,7 @@ const market = {
           ...pennyPayment(top.amountCents),
         })
         .returning();
-      // An adopted series pays its maker a founder's royalty out of the seller's share.
-      const [sold] = await tx.select().from(S).where(eq(S.id, row.seriesId));
-      const royaltyCents = await royaltyIn(tx, sold, top.amountCents, row.sellerId, royaltyPercent, id, now);
-      const proceedsCents = Math.max(0, top.amountCents - feeCents - royaltyCents);
+      const proceedsCents = Math.max(0, top.amountCents - feeCents);
       if (proceedsCents > 0) {
         await creditIn(tx, row.sellerId, proceedsCents, 'nft_sale', id, now);
       }
@@ -281,6 +300,16 @@ const market = {
     return Object.fromEntries(rows.map((r) => [r.seriesId, r]));
   },
 
+  /** Which of these series went through an auction without a buyer: a Set of their ids. */
+  async parkedAmong(seriesIds) {
+    if (seriesIds.length === 0) return new Set();
+    const rows = await db()
+      .selectDistinct({ seriesId: L.seriesId })
+      .from(L)
+      .where(and(inArray(L.seriesId, seriesIds), eq(L.status, 'parked')));
+    return new Set(rows.map((r) => r.seriesId));
+  },
+
   /** Open listings of these series: { [seriesId]: listing }. */
   async activeBySeries(seriesIds) {
     if (seriesIds.length === 0) return {};
@@ -305,12 +334,25 @@ const market = {
   },
 
   /**
-   * Opens a listing and places the NFT on the collective artwork if it isn't there yet: selling it makes it
-   * public. Throws DuplicateError when the series is already listed.
+   * Opens a listing (of an NFT, or of a completed series not converted yet) and places it on the collective
+   * artwork if it isn't there yet: selling it makes it public. Throws DuplicateError when the series is
+   * already listed; resolves to null when it is no longer the seller's.
    */
   async create({ seriesId, sellerId, priceCents, startPriceCents = null, currency, collectorsUntil = null }, now = new Date()) {
     const [row] = await translateDuplicate(() =>
       db().transaction(async (tx) => {
+        // Locked, so it can't be adopted or converted as it goes on sale.
+        const [series] = await tx
+          .select({ id: S.id })
+          .from(S)
+          .where(and(eq(S.id, seriesId), eq(S.userId, sellerId), eq(S.status, 'completed')))
+          .for('update');
+        if (!series) return [];
+        const [open] = await tx
+          .select({ id: L.id })
+          .from(L)
+          .where(and(eq(L.seriesId, seriesId), eq(L.status, 'active')));
+        if (open) throw new DuplicateError('series_id');
         const inserted = await tx
           .insert(L)
           .values({ seriesId, sellerId, priceCents, startPriceCents, currency, collectorsUntil, status: 'active', createdAt: now })
@@ -322,7 +364,7 @@ const market = {
         return inserted;
       }),
     );
-    return toListing(row);
+    return toListing(row ?? null);
   },
 
   /**
@@ -349,12 +391,13 @@ const market = {
 
   /**
    * Sells an open listing to the buyer, all in one transaction: records the buyer's payment, closes the
-   * listing with the fee split and moves the NFT to the buyer. A Dutch auction sells at `priceOf(listing)`,
+   * listing with the fee split and moves the NFT to the buyer (a series sold unconverted becomes an NFT
+   * now, at no extra cost: Papolona's share covers it). A Dutch auction sells at `priceOf(listing)`,
    * its price at that moment, during its auction too; a listing from before only once its auction ended
    * without bids. Resolves to { listing, payment, series }, or null when the listing is no longer open
    * (sold to someone else first, withdrawn, still in its auction, or won by a bidder).
    */
-  async buy(buyerId, id, { feePercent, royaltyPercent = 0, priceOf = (l) => l.priceCents }, now = new Date()) {
+  async buy(buyerId, id, { feePercent, priceOf = (l) => l.priceCents }, now = new Date()) {
     return db().transaction(async (tx) => {
       const [row] = await tx
         .select()
@@ -384,9 +427,8 @@ const market = {
         .returning();
       // Paid in pennies (short of them, this throws and nothing changes hands); the seller gets their share.
       await spendIn(tx, buyerId, price, 'nft_purchase', id, now);
-      const [sold] = await tx.select().from(S).where(eq(S.id, row.seriesId));
-      const royaltyCents = await royaltyIn(tx, sold, price, row.sellerId, royaltyPercent, id, now);
-      const proceedsCents = Math.max(0, price - feeCents - royaltyCents);
+      const [sold] = await tx.select().from(S).where(eq(S.id, row.seriesId)).for('update');
+      const proceedsCents = Math.max(0, price - feeCents);
       if (proceedsCents > 0) {
         await creditIn(tx, row.sellerId, proceedsCents, 'nft_sale', id, now);
       }
@@ -407,17 +449,20 @@ const market = {
         .returning();
       const [series] = await tx
         .update(S)
-        .set({ userId: buyerId, updatedAt: now })
+        .set({ userId: buyerId, updatedAt: now, ...(await convertedBySale(tx, sold, row.sellerId, paid.id, now)) })
         .where(eq(S.id, row.seriesId))
         .returning();
       return { listing: toListing(listing), payment: paid, series };
     });
   },
 
-  /** When the user last paid for a conversion, or null: an active member converts one every so often. */
+  /**
+   * When the user last converted a series, or null: one they paid for (or adopted), or one they made that
+   * became an NFT by selling. An active member converts one every so often.
+   */
   async lastConversionAt(userId) {
     const [row] = await db()
-      .select({ at: max(P.createdAt) })
+      .select({ at: sql`greatest(max(${P.createdAt}), ${madeConversionAt(userId)})` })
       .from(P)
       .where(and(eq(P.userId, userId), inArray(P.purpose, ['conversion', 'adoption']), eq(P.status, 'succeeded')));
     return row?.at ? new Date(row.at) : null;
@@ -470,13 +515,14 @@ const market = {
         email: U.email,
         notify: U.notifySequenceDeadline,
         sentFor: U.activeReminderFor,
-        last: max(P.createdAt),
+        last: sql`greatest(max(${P.createdAt}), ${madeConversionAt(sql.raw('"users"."id"'))})`,
       })
       .from(U)
-      .innerJoin(P, and(eq(P.userId, U.id), eq(P.purpose, 'conversion'), eq(P.status, 'succeeded')))
+      .leftJoin(P, and(eq(P.userId, U.id), eq(P.purpose, 'conversion'), eq(P.status, 'succeeded')))
       .where(eq(U.status, 'member'))
       .groupBy(U.id);
     return rows
+      .filter((r) => r.last)
       .map((r) => ({ ...r, activeUntil: new Date(new Date(r.last).getTime() + windowMs) }))
       .filter(
         (r) =>
@@ -494,4 +540,4 @@ const market = {
   },
 };
 
-module.exports = { market };
+module.exports = { market, convertedBySale };

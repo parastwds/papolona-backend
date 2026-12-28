@@ -254,7 +254,7 @@ async function grantCreativeInvestor(user, { until = untilFrom(new Date()), reas
       '',
       `Thank you. You are a Papolona Creative Investor until ${formatDay(end)}.`,
       '',
-      `Every part of Papolona is open to you: readings at every level, converting and selling NFTs, offering your own art as editions and bidding in the Collectors’ auctions, with no monthly fee and no terms to meet beyond keeping ${env.CREATIVE_INVESTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies. You also have priority for collaborating with Papolona: propose one from Membership in the app.`,
+      `Every part of Papolona is open to you: readings at every level, converting and selling NFTs, offering your own art and bidding in the Collectors’ auctions, with no monthly fee and no terms to meet beyond keeping ${env.CREATIVE_INVESTOR_MIN_WALLET_CENTS.toLocaleString('en-US')} pennies. You also have priority for collaborating with Papolona: propose one from Membership in the app.`,
       '',
       'Papolona',
     ].join('\n'),
@@ -340,7 +340,7 @@ async function getStatus(signedIn, now = new Date()) {
     collectorMinWalletCents: env.COLLECTOR_MIN_WALLET_CENTS,
     // What Creator asks to hold, at all times (joining needs it too).
     creatorMinWalletCents: env.CREATOR_MIN_WALLET_CENTS,
-    // Offering their own art as editions: full Creators and Creative Investors.
+    // Offering their own art for sale: full Creators and Creative Investors.
     canOfferArt:
       isCreativeInvestor(user, now) ||
       (user.membershipType === 'creator' && Boolean(user.creatorConfirmedAt) && isMember),

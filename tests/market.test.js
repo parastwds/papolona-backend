@@ -252,10 +252,10 @@ describe('billing info', () => {
 });
 
 describe('marketplace', () => {
-  test('only active members sell, and only NFTs', async () => {
+  test('only active members sell, NFTs or their own Level 1 to 4 series', async () => {
     const { token } = await member();
     const triple = await complete(token, 3);
-    expect((await list(token, triple.id, 12000)).body.error.code).toBe('NOT_AN_NFT');
+    expect((await list(token, triple.id, 36000)).body.error.code).toBe('ACTIVE_MEMBERSHIP_REQUIRED');
     // Converting makes them active: no package needed.
     await convert(token, triple.id);
     expect((await list(token, triple.id, 50)).body.error.code).toBe('INVALID_PRICE');
@@ -447,7 +447,7 @@ describe('Collectors’ Dutch auction', () => {
     return { token: tokens.accessToken, userId: user.id };
   }
 
-  test('a new listing is a Dutch auction for Collectors for 7 days: its price drops every 10 minutes to the floor', async () => {
+  test('a new listing is a Dutch auction for Collectors for 7 days: its price drops every 60 minutes to the floor', async () => {
     const seller = await activeSeller('Ada Lovelace');
     const listing = (await list(seller.token, seller.nft.id, 36000)).body.data.listing;
     const days = (new Date(listing.auction.collectorsUntil) - Date.now()) / (24 * 60 * 60 * 1000);
@@ -462,8 +462,8 @@ describe('Collectors’ Dutch auction', () => {
       canBid: false,
       canBuy: false,
     });
-    // 7 days of 10-minute steps (1,008) from 36,000 to 18,000.
-    const steps = 7 * 24 * 6;
+    // 7 days of 60-minute steps (168) from 36,000 to 18,000.
+    const steps = 7 * 24;
     expect(listing.auction.nextPriceCents).toBe(Math.round(36000 - 18000 / steps));
 
     const c = await collector('Cora Collector');
@@ -472,12 +472,12 @@ describe('Collectors’ Dutch auction', () => {
     expect(market.listings[0].auction).toMatchObject({ phase: 'collectors', canBuy: true, canBid: false });
     expect(market.auctionDays).toBe(7);
 
-    // 25 minutes on: two drops taken, the third due at 30 minutes.
-    await db.testing.backdateListing(listing.id, 25);
+    // 150 minutes on: two drops taken, the third due at 180 minutes.
+    await db.testing.backdateListing(listing.id, 150);
     const later = await getListing(c.token, listing.id);
     expect(later.priceCents).toBe(Math.round(36000 - (18000 * 2) / steps));
     expect(later.auction.nextPriceCents).toBe(Math.round(36000 - (18000 * 3) / steps));
-    expect(new Date(later.auction.nextDropAt) - new Date(later.createdAt)).toBe(30 * 60 * 1000);
+    expect(new Date(later.auction.nextDropAt) - new Date(later.createdAt)).toBe(180 * 60 * 1000);
 
     // A non-Collector sees nothing yet and cannot buy; nobody bids in a Dutch auction.
     const explorer = await member('Ed Explorer');
@@ -486,15 +486,15 @@ describe('Collectors’ Dutch auction', () => {
     expect((await bid(c.token, listing.id, 36000)).body.error.code).toBe('DUTCH_AUCTION');
 
     // Halfway, the price is halfway down.
-    await db.testing.backdateListing(listing.id, 3.5 * 24 * 60 - 25);
+    await db.testing.backdateListing(listing.id, 3.5 * 24 * 60 - 150);
     expect((await getListing(c.token, listing.id)).priceCents).toBe(27000);
   });
 
   test('the first Collector to buy pays the price of that moment, and the auction ends', async () => {
     const seller = await activeSeller('Ada Lovelace');
     const listing = (await list(seller.token, seller.nft.id, 36000)).body.data.listing;
-    await db.testing.backdateListing(listing.id, 25);
-    const price = Math.round(36000 - (18000 * 2) / (7 * 24 * 6));
+    await db.testing.backdateListing(listing.id, 150);
+    const price = Math.round(36000 - (18000 * 2) / (7 * 24));
     const a = await collector('Cora Collector');
     const b = await collector('Bea Buyer');
     const sellerBefore = (await db.users.findById(seller.userId)).walletCents;
@@ -535,6 +535,90 @@ describe('Collectors’ Dutch auction', () => {
     const [own] = (await api().get('/api/v1/series').set(bearer(seller.token))).body.data.series;
     expect(own).toMatchObject({ id: seller.nft.id, listing: null });
     expect((await list(seller.token, seller.nft.id, 36000)).status).toBe(201);
+  });
+
+  describe('a series auctioned unconverted', () => {
+    const ownSeries = async (m, id) =>
+      (await api().get('/api/v1/series').set(bearer(m.token))).body.data.series.find((s) => s.id === id);
+    const pennies = async (m) => (await db.users.findById(m.userId)).walletCents;
+    const makeOffer = (m, seriesId, amount) => api().post('/api/v1/offers').set(bearer(m.token)).send({ seriesId, amount });
+    const accept = (m, id) => api().post(`/api/v1/offers/${id}/accept`).set(bearer(m.token));
+
+    test('stays unconverted until a Collector buys it, then is their NFT at no extra cost', async () => {
+      const seller = await activeSeller('Ada Lovelace');
+      const raw = await complete(seller.token, 3);
+      const before = await pennies(seller);
+      const listing = (await list(seller.token, raw.id, 36000)).body.data.listing;
+      expect(listing.series.convertedAt).toBeNull();
+      // Listing it costs nothing, and it isn't an NFT yet; nor can it be converted while it is up.
+      expect(await pennies(seller)).toBe(before);
+      expect((await ownSeries(seller, raw.id)).convertedAt).toBeNull();
+      expect((await convert(seller.token, raw.id)).body.error.code).toBe('LISTED_FOR_SALE');
+      expect(await pennies(seller)).toBe(before);
+
+      // Their last conversion was long ago: the sale counts as a new one.
+      await db.testing.backdatePayments(seller.userId, 'conversion', new Date(Date.now() - 40 * 24 * 60 * 60 * 1000));
+      await db.testing.backdateConversions(seller.userId, 40);
+      const c = await collector('Cora Collector');
+      const bought = await buy(c.token, listing.id);
+      expect(bought.status).toBe(201);
+      expect(bought.body.data.series).toMatchObject({ id: raw.id, convertedAt: expect.any(String), acquired: true });
+      // Only the price is paid; half of it is the seller's.
+      expect(await pennies(c)).toBe(101000 - 36000);
+      expect(await pennies(seller)).toBe(before + 18000);
+      expect((await db.payments.list(c.userId)).map((p) => p.purpose)).toEqual(['nft_purchase']);
+      const last = await db.market.lastConversionAt(seller.userId);
+      expect(Date.now() - last.getTime()).toBeLessThan(60 * 1000);
+    });
+
+    test('from the apprenticeship (AP), it takes its seller’s code as it sells', async () => {
+      const seller = await activeSeller('Ada Lovelace');
+      await db.users.update(seller.userId, { membershipType: 'creator' });
+      await db.testing.confirmCreator(seller.userId);
+      const raw = await complete(seller.token, 3);
+      await db.testing.setRefCode(raw.id, 'AP');
+      const listing = (await list(seller.token, raw.id, 36000)).body.data.listing;
+      expect(listing.series.reference).toMatch(/^AP1-/);
+      const c = await collector('Cora Collector');
+      expect((await buy(c.token, listing.id)).body.data.series.reference).toMatch(/^CR1-/);
+    });
+
+    test('unsold, it is parked unconverted; an accepted offer of at least the floor makes it an NFT', async () => {
+      const seller = await activeSeller('Ada Lovelace');
+      const raw = await complete(seller.token, 3);
+      const c = await collector('Cora Collector');
+      // Not yet auctioned: no offers on it.
+      expect((await makeOffer(c, raw.id, 20000)).status).toBe(404);
+      const listing = (await list(seller.token, raw.id, 36000)).body.data.listing;
+      await db.testing.endAuction(listing.id);
+      expect((await getListing(seller.token, listing.id)).status).toBe('parked');
+      expect(await ownSeries(seller, raw.id)).toMatchObject({ convertedAt: null, parked: true, minOfferCents: 18000, protectedUntil: null });
+
+      const low = await makeOffer(c, raw.id, 17999);
+      expect(low.body.error).toMatchObject({ code: 'BELOW_MINIMUM_OFFER', details: { minOfferCents: 18000 } });
+      const offer = (await makeOffer(c, raw.id, 18000)).body.data.offer;
+      const profile = (await api().get(`/api/v1/members/${seller.userId}`).set(bearer(c.token))).body.data;
+      expect(profile.myOffers[raw.id]).toMatchObject({ amount: 18000 });
+      const before = await pennies(seller);
+      expect((await accept(seller, offer.id)).status).toBe(200);
+      expect(await pennies(seller)).toBe(before + 9000);
+      expect(await pennies(c)).toBe(101000 - 18000);
+      expect(await ownSeries(c, raw.id)).toMatchObject({ convertedAt: expect.any(String), parked: false, acquired: true });
+    });
+
+    test('an unfinished, practice or someone else’s series is not auctioned', async () => {
+      const seller = await activeSeller('Ada Lovelace');
+      const twin = await complete(seller.token, 2);
+      expect((await list(seller.token, twin.id, 36000)).body.error.code).toBe('NOT_MINT_ELIGIBLE');
+      const open = (await api().post('/api/v1/series').set(bearer(seller.token)).send({ length: 3 })).body.data.series;
+      expect((await list(seller.token, open.id, 36000)).body.error.code).toBe('SERIES_NOT_COMPLETED');
+      const other = await activeSeller('Bea Other');
+      const theirs = await complete(other.token, 3);
+      expect((await list(seller.token, theirs.id, 36000)).status).toBe(404);
+      // Explorers can't auction one.
+      await db.users.update(other.userId, { membershipType: 'explorer' });
+      expect((await list(other.token, theirs.id, 36000)).body.error.code).toBe('EXPLORER_CANNOT_PROFIT');
+    });
   });
 
   describe('listings from before the Dutch auction', () => {
@@ -636,6 +720,7 @@ describe('provisional Creators', () => {
     const hexa = await complete(p.token, 6);
     await db.users.update(p.userId, { creativeInvestorUntil: null });
     expect((await convert(p.token, hexa.id)).body.error.code).toBe('LEVEL_ONE_FIRST');
+    expect((await list(p.token, hexa.id, 72000)).body.error.code).toBe('LEVEL_ONE_FIRST');
   });
 });
 

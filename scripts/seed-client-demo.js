@@ -10,10 +10,10 @@
  *     a message request and a profile request sent to Kai.
  *   Collector   "Cora Collector"  collector2@papolona.test  Collector123
  *     No readings of her own since joining; one NFT bought, a bid in Kai's auction, an offer on Kai's NFT,
- *     an edition of Kai's art, a request to adopt Kai's open series, and a chat with Kai.
+ *     one of Kai's artworks, a request to adopt Kai's open series, and a chat with Kai.
  *   Creator     "Kai Creator"     creator@papolona.test     Creator123
  *     Full Creator and active member: an NFT kept, an NFT in the Collectors' auction, a series open to
- *     adoption, a protected series, two artworks for editions, the Sensitisation Package ordered.
+ *     adoption, a protected series, two artworks (one sold), the Sensitisation Package ordered.
  *
  * Every account also has a profile (bio, country, time zone), billing details, journal notes and two
  * reminders.
@@ -365,14 +365,14 @@ async function main() {
       daysAgo(11, 12),
     ));
   const artworks = [];
-  for (const [file, title, description, editionSize, priceCents] of [
-    ['butterfly_04.png', 'Ember Wing', 'Oil on linen, 40 × 50 cm. The first warm evening of the year.', 10, 2000],
-    ['butterfly_09.png', 'Night Garden', 'Ink and gouache. Painted from memory after a night walk.', 25, 1500],
+  for (const [file, title, description, priceCents] of [
+    ['butterfly_04.png', 'Ember Wing', 'Oil on linen, 40 × 50 cm. The first warm evening of the year.', 2000],
+    ['butterfly_09.png', 'Night Garden', 'Ink and gouache. Painted from memory after a night walk.', 1500],
   ]) {
-    const created = await step(`Kai offers "${title}" as editions`, async () => {
+    const created = await step(`Kai offers "${title}" for sale`, async () => {
       const buffer = fs.readFileSync(path.join(ARTWORK_DIR, file));
       const image = await storage.saveArtwork(buffer, ids.creator);
-      return art.create(await fresh(ids.creator), { title, description, editionSize, priceCents, image });
+      return art.create(await fresh(ids.creator), { title, description, priceCents, image });
     });
     if (created) artworks.push(created.artwork);
   }
@@ -405,7 +405,7 @@ async function main() {
       amount: 12000,
       message: 'Lovely colours. Would you part with it?',
     }));
-  if (artworks[0]) await step('Cora buys an edition of Kai\'s art', async () => art.buy(await fresh(ids.collector), artworks[0].id));
+  if (artworks[0]) await step('Cora buys one of Kai\'s artworks', async () => art.buy(await fresh(ids.collector), artworks[0].id));
   await step('Cora asks to see the readings of Kai\'s open series', async () =>
     adoption.requestReveal(await fresh(ids.collector), kaiOpen));
 

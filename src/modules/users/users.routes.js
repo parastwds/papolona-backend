@@ -9,6 +9,7 @@ const s = require('../common/schemas');
 const usersService = require('./users.service');
 const db = require('../../db');
 const { publicName } = require('../artwork/artwork.service');
+const emblems = require('../emblems/emblems.service');
 const billingService = require('../billing/billing.service');
 
 const router = Router();
@@ -107,12 +108,14 @@ router.put('/me/billing', changeLimiter, validate({ body: billingSchema }), asyn
 router.get('/me/purchases', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const purchases = await db.payments.listPurchases(req.user.id);
+  const images = await emblems.bySeries([...new Set(purchases.map((p) => p.series?.id).filter(Boolean))]);
   // Sellers by their public name ("Rey R."), as on the marketplace.
   res.json({
     success: true,
     data: {
       purchases: purchases.map(({ billing, provider, status, ...p }) => ({
         ...p,
+        series: p.series && { ...p.series, emblems: images[p.series.id] ?? [] },
         seller: p.seller ? publicName(p.seller) : null,
       })),
     },

@@ -4,7 +4,7 @@ const { db } = require('./connection');
 const { nftOffers: O, nftSeries: S, nftListings: L, payments: P, users: U } = require('./schema');
 const { translateDuplicate } = require('./shared');
 const { spendIn, creditIn, pennyPayment } = require('./pennies');
-const { royaltyIn } = require('./adoption');
+const { convertedBySale } = require('./market');
 
 /**
  * Offers to buy a member's NFT. A pending offer holds the buyer's pennies; accepting moves the NFT and
@@ -112,10 +112,12 @@ const offers = {
 
   /**
    * The owner accepts: the NFT goes to the buyer for the held pennies, the owner gets them less
-   * Papolona's fee, and the other offers on it are cancelled and given back. Resolves to
-   * { offer, series, listing }, { error: 'NOT_OWNED' | 'LISTED' }, or null when the offer is not pending.
+   * Papolona's fee, and the other offers on it are cancelled and given back. A series parked after its
+   * auction (see market) becomes an NFT now; any other unconverted one is converted by its owner first.
+   * Resolves to { offer, series, listing }, { error: 'NOT_OWNED' | 'LISTED' | 'NOT_CONVERTED' }, or null
+   * when the offer is not pending.
    */
-  async accept(ownerId, id, { feePercent, royaltyPercent = 0 }, now = new Date()) {
+  async accept(ownerId, id, { feePercent }, now = new Date()) {
     return db().transaction(async (tx) => {
       const [offer] = await tx
         .select()
@@ -126,14 +128,15 @@ const offers = {
       const [series] = await tx
         .select()
         .from(S)
-        .where(and(eq(S.id, offer.seriesId), eq(S.userId, ownerId), isNotNull(S.convertedAt)))
+        .where(and(eq(S.id, offer.seriesId), eq(S.userId, ownerId)))
         .for('update');
       if (!series) return { error: 'NOT_OWNED' };
-      const [listed] = await tx
-        .select({ id: L.id })
+      const listings = await tx
+        .select({ status: L.status })
         .from(L)
-        .where(and(eq(L.seriesId, series.id), eq(L.status, 'active')));
-      if (listed) return { error: 'LISTED' };
+        .where(and(eq(L.seriesId, series.id), inArray(L.status, ['active', 'parked'])));
+      if (listings.some((l) => l.status === 'active')) return { error: 'LISTED' };
+      if (!series.convertedAt && listings.length === 0) return { error: 'NOT_CONVERTED' };
 
       const feeCents = Math.round((offer.amount * feePercent) / 100);
       // The buyer's pennies were held with the offer: the payment records them.
@@ -160,12 +163,15 @@ const offers = {
         .returning();
       const [moved] = await tx
         .update(S)
-        .set({ userId: offer.buyerId, publishedAt: series.publishedAt ?? now, updatedAt: now })
+        .set({
+          userId: offer.buyerId,
+          publishedAt: series.publishedAt ?? now,
+          updatedAt: now,
+          ...(await convertedBySale(tx, series, ownerId, paid.id, now)),
+        })
         .where(eq(S.id, series.id))
         .returning();
-      // An adopted series pays its maker a founder's royalty out of the owner's share.
-      const royaltyCents = await royaltyIn(tx, series, offer.amount, ownerId, royaltyPercent, listing.id, now);
-      const proceedsCents = Math.max(0, offer.amount - feeCents - royaltyCents);
+      const proceedsCents = Math.max(0, offer.amount - feeCents);
       if (proceedsCents > 0) {
         await creditIn(tx, ownerId, proceedsCents, 'nft_sale', listing.id, now);
       }

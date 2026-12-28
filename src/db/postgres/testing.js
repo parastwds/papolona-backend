@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { and, count, desc, eq, sql } = require('drizzle-orm');
+const { and, count, desc, eq, sql, isNotNull } = require('drizzle-orm');
 const env = require('../../config/env');
 const { db } = require('./connection');
 const { users, journalEntries, passwordResets, pendingChanges, clueDraws, nftSeries } = require('./schema');
@@ -21,6 +21,7 @@ const USER_DATA = [
   'journal_insights',
   'journal_entries',
   'clue_draws',
+  'emblem_images',
   'nft_series',
   'legal_acceptances',
   'pending_changes',
@@ -55,6 +56,12 @@ module.exports = {
   /** A syntactically valid id that matches nothing. */
   unknownId: () => crypto.randomUUID(),
 
+  /** Emblem images waiting for their next attempt may be tried at once. */
+  async emblemsDueNow() {
+    assertTest();
+    await db().execute(sql`update emblem_images set next_attempt_at = now() - interval '1 second'`);
+  },
+
   countUsers: async () => (await db().select({ n: count() }).from(users))[0].n,
   countJournalEntries: async () => (await db().select({ n: count() }).from(journalEntries))[0].n,
 
@@ -62,6 +69,21 @@ module.exports = {
   async backdatePasswordResets(ms) {
     assertTest();
     await db().update(passwordResets).set({ createdAt: new Date(Date.now() - ms) });
+  },
+
+  /** Moves the conversions of the series the user made back `days` days. */
+  async backdateConversions(userId, days) {
+    assertTest();
+    await db()
+      .update(nftSeries)
+      .set({ convertedAt: new Date(Date.now() - days * 24 * 60 * 60 * 1000) })
+      .where(and(eq(nftSeries.creatorId, userId), isNotNull(nftSeries.convertedAt)));
+  },
+
+  /** Sets a series' reference code, e.g. 'AP' for one made during the apprenticeship. */
+  async setRefCode(seriesId, refCode) {
+    assertTest();
+    await db().update(nftSeries).set({ refCode }).where(eq(nftSeries.id, seriesId));
   },
 
   /** Ends a listing's Collectors' auction now, as if its days had passed. */

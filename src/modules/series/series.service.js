@@ -6,6 +6,8 @@ const ApiError = require('../../utils/ApiError');
 const standing = require('../membership/standing');
 const { isCreativeInvestor } = require('../membership/creativeInvestor');
 const dutch = require('../market/dutch');
+const { refCodeFor } = require('./refCode');
+const emblems = require('../emblems/emblems.service');
 
 /**
  * Series: after probation, a member may choose a run of 1, 2, 3, 6, 12 or 24 readings (Explorers: 1, 2 and
@@ -23,7 +25,8 @@ const dutch = require('../market/dutch');
  * legendary). The member keeps it in the gallery or converts it into an NFT for the length's conversion
  * price (demo payments for now; no on-chain minting yet), optionally joining the POC ecosystem. Each
  * conversion keeps a member active for a while (see membership). Converted NFTs can be sold on the
- * marketplace; putting one up for sale also places it on the public collective artwork, free. Badges are no longer
+ * marketplace; a completed series can also be auctioned as it is, and becomes an NFT when it sells (see
+ * market.service). Putting one up for sale also places it on the public collective artwork, free. Badges are no longer
  * awarded; ones earned before stay in user_badges.
  */
 
@@ -66,7 +69,7 @@ const COLLECTORS_DONT_READ = () =>
     'COLLECTORS_DONT_READ',
     'As a Collector you may make practice readings (Singles and Twins). Switch to Explorer or Creator for the levels.',
   );
-/** Explorers buy no other member's work (NFTs, editions, offers): they upgrade first. */
+/** Explorers buy no other member's work (NFTs, Creators' art, offers): they upgrade first. */
 const EXPLORERS_CANNOT_BUY = () =>
   ApiError.forbidden(
     'EXPLORERS_CANNOT_BUY',
@@ -120,13 +123,6 @@ const toPublicListing = (l) =>
  * What the app sees: never the reveal order, so the tiles still to come stay hidden. `listing` is its open
  * marketplace listing, if any.
  */
-// The membership a series was made under, as its reference code.
-// CI: made as a Creative Investor (the membership first called Universal, reserved as UN).
-const REF_CODES = { explorer: 'EX', creator: 'CR', collector: 'CO' };
-// AP: made during the apprenticeship.
-const refCodeFor = (user) =>
-  user.status === 'probation' ? 'AP' : isCreativeInvestor(user) ? 'CI' : REF_CODES[user.membershipType] ?? 'ME';
-
 /** "CR3-00042": membership code, level (P for a practice single or twin), running number. */
 function referenceOf(series) {
   if (series.refSeq == null) return null;
@@ -162,7 +158,7 @@ function protectionEnds(series) {
   return new Date(new Date(series.completedAt).getTime() + env.ADOPTION_PROTECTION_DAYS * 24 * HOUR);
 }
 
-const toPublicSeries = (series, badges = [], listing = null, lastSale = null) =>
+const toPublicSeries = (series, badges = [], listing = null, lastSale = null, parked = false, images = []) =>
   series && {
     id: series.id,
     reference: referenceOf(series),
@@ -174,6 +170,9 @@ const toPublicSeries = (series, badges = [], listing = null, lastSale = null) =>
     status: series.status,
     artworkKey: series.artworkKey,
     revealedTiles: series.revealedTiles,
+    // The butterfly made for each reading that passed (see emblems.service); a tile without one shows the
+    // app's own.
+    emblems: images,
     revealedCount: series.revealedTiles.length,
     startedAt: series.startedAt,
     lastReadingAt: series.lastReadingAt,
@@ -198,10 +197,16 @@ const toPublicSeries = (series, badges = [], listing = null, lastSale = null) =>
     // Bought on the marketplace rather than made by its owner.
     acquired: Boolean(series.creatorId && series.creatorId !== series.userId),
     listing: toPublicListing(listing),
+    // Auctioned unconverted without a buyer: it takes offers from minOfferCents, and becomes an NFT when
+    // its owner accepts one.
+    parked: parked && !series.convertedAt,
+    minOfferCents:
+      parked && !series.convertedAt ? dutch.pricesFor(conversionPrice(series.length).amountCents).floorCents : null,
     // Its latest marketplace sale, if it has changed hands.
     lastSale: toPublicSale(lastSale),
-    // Unconverted: protected until then, after which Collectors may adopt it (null when it can't be).
-    protectedUntil: protectionEnds(series),
+    // Unconverted: protected until then, after which Collectors may adopt it (null when it can't be, as
+    // once it has been put up for auction).
+    protectedUntil: listing || parked ? null : protectionEnds(series),
     // Adopted by its owner from its maker, for its conversion fee.
     adoptedAt: series.adoptedAt ?? null,
   };
@@ -209,12 +214,16 @@ const toPublicSeries = (series, badges = [], listing = null, lastSale = null) =>
 /** Many series for the app, each with its badges and open listing. */
 async function withBadges(list) {
   const completed = list.filter((s) => s.status === 'completed').map((s) => s.id);
-  const [byId, listings, sales] = await Promise.all([
+  const [byId, listings, sales, parked, images] = await Promise.all([
     db.badges.bySeries(completed),
     db.market.activeBySeries(completed),
     db.market.lastSalesBySeries(completed),
+    db.market.parkedAmong(completed),
+    emblems.bySeries(list.map((s) => s.id)),
   ]);
-  return list.map((s) => toPublicSeries(s, byId[s.id] ?? [], listings[s.id] ?? null, sales[s.id] ?? null));
+  return list.map((s) =>
+    toPublicSeries(s, byId[s.id] ?? [], listings[s.id] ?? null, sales[s.id] ?? null, parked.has(s.id), images[s.id]),
+  );
 }
 
 const withBadgesOne = async (series) => (series ? (await withBadges([series]))[0] : null);
@@ -244,7 +253,7 @@ const publishInfo = () => ({
 });
 
 async function getActive(userId) {
-  return toPublicSeries(await findActive(userId));
+  return withBadgesOne(await findActive(userId));
 }
 
 /**
@@ -463,7 +472,7 @@ async function seriesForNewDraw(user, now) {
 /** The draw was saved in the series: it must be completed within the window. */
 async function recordDraw(seriesId, { at }) {
   const updated = await db.series.recordDraw(seriesId, { at, deadlineAt: new Date(at.getTime() + windowMs()) });
-  return toPublicSeries(updated);
+  return withBadgesOne(updated);
 }
 
 /**
@@ -476,7 +485,10 @@ async function onJudged(userId, draw, { outOfAttempts = false } = {}, now = new 
   if (!draw.seriesId) return { series: null, tileIndex: null };
   if (draw.interpretation?.verdict === 'pass') {
     const revealed = await db.series.revealNext(draw.seriesId, draw.id, now);
-    if (revealed) return { series: await withBadgesOne(revealed.series), tileIndex: revealed.tileIndex };
+    if (revealed) {
+      await emblems.onRevealed(draw.seriesId, revealed.tileIndex);
+      return { series: await withBadgesOne(revealed.series), tileIndex: revealed.tileIndex };
+    }
   } else if (outOfAttempts) {
     const failed = await db.series.fail(draw.seriesId, now);
     if (failed) return { series: await withBadgesOne(failed), tileIndex: null };
@@ -492,7 +504,10 @@ async function onJudged(userId, draw, { outOfAttempts = false } = {}, now = new 
 async function onContestPassed(userId, draw, now = new Date()) {
   if (!draw.seriesId) return { series: null, tileIndex: null };
   const restored = await db.series.restoreWithPass(draw.seriesId, draw.id, now);
-  if (restored) return { series: await withBadgesOne(restored.series), tileIndex: restored.tileIndex };
+  if (restored) {
+    await emblems.onRevealed(draw.seriesId, restored.tileIndex);
+    return { series: await withBadgesOne(restored.series), tileIndex: restored.tileIndex };
+  }
   return { series: await withBadgesOne(await db.series.findById(userId, draw.seriesId)), tileIndex: null };
 }
 
@@ -586,6 +601,10 @@ async function convertible(signedIn, id) {
 async function convert(signedIn, id, { poc = false } = {}, now = new Date()) {
   const series = await convertible(signedIn, id);
   if (series.convertedAt) throw ApiError.conflict('ALREADY_CONVERTED', 'This emblem is already an NFT.');
+  // In an auction it converts by itself when it sells, at no extra cost.
+  const listed = () =>
+    ApiError.conflict('LISTED_FOR_SALE', 'This series is in an auction: it becomes an NFT when it sells. Withdraw it from sale to convert it yourself.');
+  if ((await db.market.activeBySeries([id]))[id]) throw listed();
   const user = (await db.users.findById(signedIn.id)) ?? signedIn;
   const confirmCreator = isProvisionalCreator(user) && series.length === 3;
   const result = await db.series.convert(
@@ -602,6 +621,7 @@ async function convert(signedIn, id, { poc = false } = {}, now = new Date()) {
     },
     now,
   );
+  if (result?.error === 'LISTED') throw listed();
   // A second request converted it first: nothing was charged twice.
   if (!result) throw ApiError.conflict('ALREADY_CONVERTED', 'This emblem is already an NFT.');
   return {

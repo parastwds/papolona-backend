@@ -17,6 +17,7 @@ const { art } = require('./art');
 const { push } = require('./push');
 const { series } = require('./series');
 const { badges } = require('./badges');
+const { emblems } = require('./emblems');
 const { community } = require('./community');
 const { market } = require('./market');
 const { billing } = require('./billing');
@@ -87,6 +88,7 @@ module.exports = {
   push,
   series,
   badges,
+  emblems,
   community,
   market,
   billing,

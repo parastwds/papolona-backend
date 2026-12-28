@@ -22,7 +22,7 @@ const listQuery = z.object({
 /**
  * GET /adoption?before&limit — series open to adoption (protection over, not converted), the most
  * recently completed first: { items: [{ series, maker, openSince }], nextBefore, canAdopt, protectionDays,
- * noticeHours, royaltyPercent }.
+ * noticeHours, explorerSharePercent }.
  */
 router.get('/', validate({ query: listQuery }), async (req, res) => {
   const { before, limit } = req.validatedQuery ?? req.query;

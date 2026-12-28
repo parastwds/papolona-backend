@@ -17,8 +17,10 @@ const push = require('../push/push.service');
  * - Notice: a Collector asks to see its readings. The owner has ADOPTION_NOTICE_HOURS (24) to answer;
  *   silence counts as no. Converting it in that time keeps it theirs.
  * - Adoption: once the owner has answered (yes or no) or the time is up, the Collector may pay its
- *   conversion fee, and the series becomes their NFT. Its maker stays its creator and earns
- *   FOUNDER_ROYALTY_PERCENT of every later sale.
+ *   conversion fee, and the series becomes their NFT. Its maker stays its creator. An Explorer whose Level 1
+ *   is converted this way gets EXPLORER_SHARE_PERCENT of the fee at once.
+ * - Auction: a series its maker put up for auction (see market) is never adopted: it is bought there, or by
+ *   an offer once it is parked unsold.
  */
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -33,10 +35,16 @@ const protectedBefore = (now) => new Date(now.getTime() - env.ADOPTION_PROTECTIO
 /** When a series' protection ends, or null when it has none (practice, unfinished, converted, bought). */
 const protectedUntil = (s) => series.protectionEnds(s);
 
-const isOpen = (s, now) => {
+const isOpen = async (s, now) => {
   const until = protectedUntil(s);
-  return Boolean(until && until <= now);
+  return Boolean(until && until <= now) && !(await db.adoption.isAuctioned(s.id));
 };
+
+/** What its owner gets when a Collector converts this series by adopting it: an Explorer's Level 1 only. */
+const ownerShare = (s, owner) =>
+  owner && s.length === 3 && series.isExplorer(owner)
+    ? Math.floor((series.conversionPrice(s.length).amountCents * env.EXPLORER_SHARE_PERCENT) / 100)
+    : 0;
 
 const shortName = (name = '') => {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -60,7 +68,7 @@ const toRequest = (r) =>
 const rules = () => ({
   protectionDays: env.ADOPTION_PROTECTION_DAYS,
   noticeHours: env.ADOPTION_NOTICE_HOURS,
-  royaltyPercent: env.FOUNDER_ROYALTY_PERCENT,
+  explorerSharePercent: env.EXPLORER_SHARE_PERCENT,
 });
 
 /**
@@ -154,7 +162,11 @@ async function detail(viewer, seriesId, now = new Date()) {
   const s = found.series;
   const mine = s.userId === viewer.id;
   const adoptedByMe = mine && Boolean(s.adoptedAt) && s.creatorId !== viewer.id;
-  const open = isOpen(s, now);
+  const [open, auctioned, owner] = await Promise.all([
+    isOpen(s, now),
+    db.adoption.isAuctioned(s.id),
+    db.users.findById(s.userId),
+  ]);
   const request = mine ? null : await db.adoption.findRequest(s.id, viewer.id);
   // Emblems are public: any set with an emblem earned opens here; only open ones can be adopted.
   if (!mine && !request && (!s.revealedTiles?.length || s.artworkKey === series.NO_ARTWORK)) {
@@ -177,8 +189,10 @@ async function detail(viewer, seriesId, now = new Date()) {
     mine,
     adopted: adoptedByMe,
     open,
-    protectedUntil: protectedUntil(s),
+    protectedUntil: auctioned ? null : protectedUntil(s),
     conversionPrice: series.conversionPrice(s.length),
+    // Of that fee, what goes to its owner if it is adopted (an Explorer's Level 1), in pennies.
+    ownerShareCents: s.convertedAt ? 0 : ownerShare(s, owner),
     request: request && {
       ...toRequest(request),
       // Silence past the deadline counts as no.
@@ -208,7 +222,7 @@ async function requestReveal(signedIn, seriesId, now = new Date()) {
   }
   const s = found.series;
   if (s.userId === user.id) throw ApiError.conflict('OWN_SERIES', 'This is your own series.');
-  if (!isOpen(s, now)) throw ApiError.conflict('NOT_ADOPTABLE', 'This series is not open to adoption.');
+  if (!(await isOpen(s, now))) throw ApiError.conflict('NOT_ADOPTABLE', 'This series is not open to adoption.');
   try {
     await db.adoption.create(
       { seriesId, collectorId: user.id, ownerId: s.userId, expiresAt: new Date(now.getTime() + env.ADOPTION_NOTICE_HOURS * HOUR) },
@@ -238,6 +252,7 @@ async function pendingForOwner(owner, now = new Date()) {
       expiresAt: r.expiresAt,
       series: shaped[i],
       collector: { id: r.collector.id, name: shortName(r.collector.name), avatarUrl: r.collector.avatarUrl },
+      ownerShareCents: ownerShare(r.series, owner),
     })),
     ...rules(),
   };
@@ -273,7 +288,13 @@ async function adopt(signedIn, seriesId, now = new Date()) {
   }
   const price = series.conversionPrice(found.series.length);
   if (!price) throw ApiError.conflict('NOT_ADOPTABLE', 'This series is not open to adoption.');
-  const result = await db.adoption.adopt(user.id, seriesId, { price: price.amountCents, protectedBefore: protectedBefore(now) }, now);
+  const ownerShareCents = ownerShare(found.series, await db.users.findById(found.series.userId));
+  const result = await db.adoption.adopt(
+    user.id,
+    seriesId,
+    { price: price.amountCents, protectedBefore: protectedBefore(now), ownerShareCents },
+    now,
+  );
   switch (result.error) {
     case undefined:
       break;
@@ -287,7 +308,9 @@ async function adopt(signedIn, seriesId, now = new Date()) {
   push.notify(result.ownerId, {
     category: 'market',
     title: `${shortName(user.name)} adopted your ${levelName(found.series.length)} series`,
-    body: `It is now their NFT. You stay its maker and earn ${env.FOUNDER_ROYALTY_PERCENT}% each time it sells.`,
+    body: ownerShareCents
+      ? `It is now their NFT. You receive ${ownerShareCents.toLocaleString('en-US')} pennies, ${env.EXPLORER_SHARE_PERCENT}% of its conversion fee, and stay its maker.`
+      : 'It is now their NFT. You stay its maker.',
     data: { screen: 'Collect' },
   });
   return {
@@ -310,7 +333,7 @@ async function remindProtectionEnding(now = new Date()) {
       await push.notify(s.userId, {
         category: 'market',
         title: `Your ${levelName(s.length)} series opens to adoption in ${days} ${days === 1 ? 'day' : 'days'}`,
-        body: 'Convert it to keep it yours. After that, Collectors can see its emblems and adopt it for its conversion fee.',
+        body: 'Convert it, or put it up for auction, to keep it yours. After that, Collectors can see its emblems and adopt it for its conversion fee.',
         data: { screen: 'SeriesDetail', params: { seriesId: s.id } },
       });
       result.sent += 1;

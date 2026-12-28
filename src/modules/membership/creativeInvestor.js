@@ -8,7 +8,7 @@ const env = require('../../config/env');
  * institution: its CEO, founder or chair.
  *
  * While it lasts they can do everything every other membership can: read at every level, convert and sell
- * NFTs, offer their own art as editions, bid in the Collectors' auctions, buy and make offers; with no
+ * NFTs, offer their own art, bid in the Collectors' auctions, buy and make offers; with no
  * monthly fee, no provisional stage and no two-monthly terms. And they have priority for collaborating
  * with Papolona (a company or an institution running the Papolona experiment, say). Their membership
  * underneath stays as it was and returns when the status ends.

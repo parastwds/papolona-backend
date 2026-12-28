@@ -16,7 +16,7 @@ router.use((_req, res, next) => {
 
 const idParams = z.object({ id: s.id });
 
-/** GET /art/mine — { artworks: the user's own (as a Creator), editions: those they bought }. */
+/** GET /art/mine — { artworks: the user's own (as a Creator), editions: the art they bought }. */
 router.get('/mine', async (req, res) => {
   res.json({ success: true, data: await artService.mine(req.user) });
 });
@@ -38,22 +38,22 @@ const createSchema = z.object({
   }),
 });
 
-/** POST /art — offers an uploaded image as an edition. Returns { artwork }. 403 FULL_CREATORS_ONLY. */
+/** POST /art — offers an uploaded image for sale, one copy. Returns { artwork }. 403 FULL_CREATORS_ONLY. */
 router.post('/', changeLimiter, validate({ body: createSchema }), async (req, res) => {
   res.status(201).json({ success: true, data: await artService.create(req.user, req.body) });
 });
 
-/** GET /art/:id — { artwork }: price, editions sold and left, and the viewer's own edition numbers. */
+/** GET /art/:id — { artwork }: its price, whether it has sold, and whether the viewer owns it. */
 router.get('/:id', validate({ params: idParams }), async (req, res) => {
   res.json({ success: true, data: await artService.get(req.user, req.params.id) });
 });
 
-/** POST /art/:id/buy — the next edition, in pennies. Returns { artwork, edition }. 402, 409 SOLD_OUT. */
+/** POST /art/:id/buy — buys it, in pennies. Returns { artwork, edition }. 402, 409 SOLD_OUT. */
 router.post('/:id/buy', messageLimiter, validate({ params: idParams }), async (req, res) => {
   res.status(201).json({ success: true, data: await artService.buy(req.user, req.params.id) });
 });
 
-/** DELETE /art/:id — the Creator withdraws it: no more editions sell. Returns { artwork }. */
+/** DELETE /art/:id — the Creator withdraws it from sale. Returns { artwork }. */
 router.delete('/:id', changeLimiter, validate({ params: idParams }), async (req, res) => {
   res.json({ success: true, data: await artService.withdraw(req.user, req.params.id) });
 });

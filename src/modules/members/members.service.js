@@ -52,15 +52,17 @@ async function reachableMember(viewer, id) {
 }
 
 /**
- * A member's profile: { member, stats, access, dm, blocked, emblems, nfts, adoptable, myOffers, readings? }.
+ * A member's profile: { member, stats, access, seesMine, dm, blocked, emblems, nfts, adoptable, myOffers,
+ * readings? }. seesMine: the viewer approved this member to read their own readings (see revoke).
  * emblems (every set with an emblem earned, NFTs included), nfts and adoptable (open to adoption) are
  * public; readings only for the member themself and viewers they approved.
  */
 async function profile(viewer, id) {
   const user = await reachableMember(viewer, id);
-  const [stats, access, thread, blocks] = await Promise.all([
+  const [stats, access, theirs, thread, blocks] = await Promise.all([
     db.members.stats(id),
     accessOf(user, viewer),
+    id === viewer.id ? null : db.members.findAccess(viewer.id, id),
     id === viewer.id ? null : db.dms.findThreadBetween(viewer.id, id),
     id === viewer.id ? { byX: false } : db.dms.blocksBetween(viewer.id, id),
   ]);
@@ -72,7 +74,7 @@ async function profile(viewer, id) {
       thread.status === 'accepted' ? 'connected' : thread.status === 'pending' && !mine ? 'incoming' : mine ? 'requested' : 'none';
     dm = { state, threadId: state === 'none' ? null : thread.id };
   }
-  // A Creator's art for sale is public: anyone who can see the profile can buy an edition.
+  // A Creator's art for sale is public: anyone who can see the profile can buy it.
   const artworks = await art.byCreator(viewer, id);
   // Emblems are public: every set with an emblem earned. Their readings are not.
   const [owned, adoptable] = await Promise.all([series.list(id), adoption.openOnProfile(id)]);
@@ -83,6 +85,8 @@ async function profile(viewer, id) {
     id === viewer.id || !series.isExplorer(user) || !isInvestor(viewer)
       ? []
       : emblems.filter((s) => s.length === 3 && s.status === 'completed' && !s.convertedAt && !s.acquired);
+  // Auctioned unconverted without a buyer: open to offers, like the NFTs.
+  const parked = series.isExplorer(user) ? [] : emblems.filter((s) => s.parked);
   const result = {
     art: artworks,
     emblems,
@@ -94,7 +98,7 @@ async function profile(viewer, id) {
       id === viewer.id
         ? {}
         : Object.fromEntries(
-            Object.entries(await db.offers.pendingByBuyer(viewer.id, [...nfts, ...commissionable].map((s) => s.id))).map(([sid, o]) => [
+            Object.entries(await db.offers.pendingByBuyer(viewer.id, [...nfts, ...commissionable, ...parked].map((s) => s.id))).map(([sid, o]) => [
               sid,
               { id: o.id, amount: o.amount },
             ]),
@@ -108,6 +112,7 @@ async function profile(viewer, id) {
     },
     stats,
     access,
+    seesMine: theirs?.status === 'approved',
     dm,
     blocked: blocks.byX ? 'by_me' : null,
   };

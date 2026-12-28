@@ -48,7 +48,7 @@ const schema = z.object({
   AVATAR_MAX_MB: z.coerce.number().positive().max(20).default(4),
   // Journal photos go to `${CLOUDINARY_JOURNAL_FOLDER}/<userId>`, so an entry can only attach the user's own uploads.
   CLOUDINARY_JOURNAL_FOLDER: z.string().default('papolona/journal'),
-  // Creators' own artworks (sold as editions) go to `${CLOUDINARY_ART_FOLDER}/<userId>`, at most ART_MAX_MB each.
+  // Creators' own artworks (for sale) go to `${CLOUDINARY_ART_FOLDER}/<userId>`, at most ART_MAX_MB each.
   CLOUDINARY_ART_FOLDER: z.string().default('papolona/art'),
   ART_MAX_MB: z.coerce.number().positive().default(10),
   // The same 4.5 MB Vercel request limit applies there; the app should shrink photos before uploading.
@@ -159,7 +159,7 @@ const schema = z.object({
   // drops every AUCTION_STEP_MINUTES down to AUCTION_FLOOR_MULTIPLE times the conversion price; the first
   // Collector to buy pays the price then. With no buyer by then it stays for sale to all at the floor.
   AUCTION_COLLECTOR_DAYS: z.coerce.number().positive().default(7),
-  AUCTION_STEP_MINUTES: z.coerce.number().positive().default(10),
+  AUCTION_STEP_MINUTES: z.coerce.number().positive().default(60),
   AUCTION_START_MULTIPLE: z.coerce.number().positive().default(4),
   AUCTION_FLOOR_MULTIPLE: z.coerce.number().positive().default(2),
   // Listings from before the Dutch auction were ascending: each bid had to beat the highest so far by at
@@ -168,11 +168,11 @@ const schema = z.object({
   // Adoption: a completed emblem series its maker has not converted is protected for this many days; then
   // Collectors see its emblems and may adopt it for its conversion fee, after giving ADOPTION_NOTICE_HOURS'
   // notice (a request to see its readings). Its maker is warned ADOPTION_REMINDER_DAYS before protection
-  // ends, and earns FOUNDER_ROYALTY_PERCENT of every later sale of an adopted series.
+  // ends. An Explorer whose Level 1 is converted this way gets EXPLORER_SHARE_PERCENT of the conversion fee.
   ADOPTION_PROTECTION_DAYS: z.coerce.number().positive().default(30),
   ADOPTION_NOTICE_HOURS: z.coerce.number().positive().default(24),
   ADOPTION_REMINDER_DAYS: z.coerce.number().positive().default(3),
-  FOUNDER_ROYALTY_PERCENT: z.coerce.number().int().min(0).max(50).default(10),
+  EXPLORER_SHARE_PERCENT: z.coerce.number().int().min(0).max(100).default(20),
   // A reading must be completed (passed) within this long of drawing its clue, or it fails; a member's
   // series it was drawn in fails with it. A warning goes out READING_WARNING_MINUTES before the end.
   READING_WINDOW_HOURS: z.coerce.number().positive().default(2),
@@ -187,6 +187,12 @@ const schema = z.object({
   OLLAMA_URL: z.string().default('http://localhost:11434'),
   OLLAMA_MODEL: z.string().default('beam:cloud'),
   AI_TIMEOUT_SECONDS: z.coerce.number().positive().default(90),
+
+  // Emblem images: each reading that passes gets its own butterfly, made by OpenAI (see emblems.service).
+  // Unset key = none are made, and the app shows its bundled butterflies.
+  OPENAI_API_KEY: z.string().optional(),
+  OPENAI_IMAGE_MODEL: z.string().optional(),
+  CLOUDINARY_EMBLEM_FOLDER: z.string().default('papolona/emblems'),
 
   // Reminder emails. An always-on server (src/server.js) checks for due reminders every
   // REMINDER_POLL_SECONDS (0 = off). Serverless hosts instead need a scheduler calling

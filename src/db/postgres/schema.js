@@ -310,7 +310,7 @@ const nftSeries = pgTable(
     convertedAt: at('converted_at'),
     conversionPaymentId: uuid('conversion_payment_id').references(() => payments.id, { onDelete: 'set null' }),
     // Adopted: a Collector paid its conversion fee after its maker's protection ended (see adoption), and
-    // from whom. The maker stays creator_id and earns a founder's royalty on its later sales.
+    // from whom. The maker stays creator_id.
     adoptedAt: at('adopted_at'),
     adoptedFrom: uuid('adopted_from').references(() => users.id, { onDelete: 'set null' }),
     // When its maker was told its protection is about to end (once).
@@ -333,6 +333,36 @@ const nftSeries = pgTable(
     // One series at a time.
     uniqueIndex('nft_series_one_active_idx').on(t.userId).where(sql`${t.status} = 'active'`),
     index('nft_series_user_idx').on(t.userId, t.startedAt),
+  ],
+);
+
+const EMBLEM_IMAGE_STATUSES = ['pending', 'generating', 'ready', 'failed'];
+
+// The butterfly made for each tile a series reveals (see emblems.service): queued as its reading passes,
+// made in the background, then kept on Cloudinary. A tile without one shows a butterfly bundled in the app.
+const emblemImages = pgTable(
+  'emblem_images',
+  {
+    id: id(),
+    seriesId: uuid('series_id').notNull().references(() => nftSeries.id, { onDelete: 'cascade' }),
+    tileIndex: integer('tile_index').notNull(),
+    status: text('status').notNull().default('pending'),
+    // Set once it is ready.
+    publicId: text('public_id'),
+    model: text('model'),
+    // How many times it was tried, and when it may be tried (again).
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: at('next_attempt_at').notNull(),
+    // When the attempt under way started: one left behind by a server that stopped is taken over.
+    startedAt: at('started_at'),
+    lastError: text('last_error'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check('emblem_images_status_check', oneOf(t.status, EMBLEM_IMAGE_STATUSES)),
+    uniqueIndex('emblem_images_series_tile_idx').on(t.seriesId, t.tileIndex),
+    index('emblem_images_due_idx').on(t.nextAttemptAt).where(sql`${t.status} in ('pending', 'generating')`),
   ],
 );
 
@@ -761,9 +791,11 @@ const PENNY_REASONS = [
   // An edition of a Creator's artwork: the buyer pays, the Creator gets their share.
   'art_edition',
   'art_sale',
-  // Adopting a series (its conversion fee), and the maker's founder's royalty when it later sells.
+  // Adopting a series (its conversion fee), and the Explorer's share of that fee when the series was theirs
+  // (conversion_share). 'royalty' is no longer paid: makers once earned one on later sales of adopted series.
   'adoption',
   'royalty',
+  'conversion_share',
   // A Collector who could not keep their terms: their remaining pennies go to Papolona as a donation.
   'collector_forfeit',
 ];
@@ -841,8 +873,9 @@ const adoptionRequests = pgTable(
   ],
 );
 
-// A Creator's own artwork, uploaded to their gallery and sold as a numbered edition (editionSize copies,
-// each at priceCents pennies). Withdrawn artworks sell no more editions; those sold stay with their buyers.
+// A Creator's own artwork, uploaded to their gallery and sold as one copy (editionSize: copies,
+// each at priceCents pennies). Withdrawn ones are no longer for sale. Artworks from before may
+// have several numbered copies, of which those sold stay with their buyers.
 const ARTWORK_STATUSES = ['published', 'withdrawn'];
 const creatorArtworks = pgTable(
   'creator_artworks',
@@ -870,7 +903,7 @@ const creatorArtworks = pgTable(
   ],
 );
 
-// One edition of a Creator's artwork, numbered 1..editionSize in the order they were bought.
+// A copy of a Creator's artwork that someone bought (numbered in the order they were bought).
 const artworkEditions = pgTable(
   'artwork_editions',
   {
@@ -941,6 +974,7 @@ module.exports = {
   REMINDER_REPEATS,
   payments,
   nftSeries,
+  emblemImages,
   userBadges,
   stoneOrders,
   billingProfiles,
